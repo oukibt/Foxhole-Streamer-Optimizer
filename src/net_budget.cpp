@@ -7,6 +7,7 @@
 namespace NetBudget
 {
     static bool g_HooksInstalled = false;
+    static std::atomic<bool> g_Enabled{true}; // TEMP F7 TOGGLE
     static std::atomic<bool> g_ShuttingDown{false};
     static DWORD g_GameThreadId = 0;
     static std::atomic<int32_t> g_ActiveProfile{0}; // 0=Settled, 1=FastPan, 2=Aircraft
@@ -80,6 +81,7 @@ namespace NetBudget
     static constexpr size_t kOff_Actor_Flags58 = 0x58;
     static constexpr size_t kOff_Actor_Flags5C = 0x5C;
     static constexpr size_t kOff_Actor_RootComponent = 0x130;
+    static constexpr size_t kOff_ActorVtbl_GetWorld = 0x150;
     static constexpr size_t kOff_ActorVtbl_PreDestroyFromRep = 0x1F0;
     static constexpr size_t kOff_Controller_Pawn = 0x248;
     static constexpr size_t kOff_SceneComp_WorldTrans = 0x1D0;
@@ -127,6 +129,7 @@ namespace NetBudget
     using FnDriverIsServer = bool(__fastcall *)(void *netDriver);
     using FnExecuteIfSafeWorldTick = bool(__fastcall *)(void *delegateInst, void *world, int32_t tickType, float deltaSeconds);
     using FnActorDestroy = bool(__fastcall *)(void *actor, bool bNetForce, bool bShouldModifyLevel);
+    using FnActorGetWorld = void *(__fastcall *)(void *actor);
     using FnPreDestroyFromRep = void(__fastcall *)(void *actor);
 
     static FnTickDispatch Orig_TickDispatch = nullptr;
@@ -551,11 +554,15 @@ namespace NetBudget
             if ((f5c & 0x08u) != 0) return false;
 
             uint8_t *vtbl = *reinterpret_cast<uint8_t **>(actor);
-            if (vtbl)
-            {
-                auto fnPre = *reinterpret_cast<FnPreDestroyFromRep *>(vtbl + kOff_ActorVtbl_PreDestroyFromRep);
-                if (fnPre) fnPre(actor);
-            }
+            if (!vtbl) return false;
+
+            // Match UActorChannel::CleanUp: only destroy actors that still belong to a valid UWorld.
+            auto fnGetWorld = *reinterpret_cast<FnActorGetWorld *>(vtbl + kOff_ActorVtbl_GetWorld);
+            if (!fnGetWorld || !fnGetWorld(actor)) return false;
+
+            auto fnPre = *reinterpret_cast<FnPreDestroyFromRep *>(vtbl + kOff_ActorVtbl_PreDestroyFromRep);
+            if (fnPre) fnPre(actor);
+
             return Engine_ActorDestroy(actor, true, true);
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
@@ -758,6 +765,7 @@ namespace NetBudget
     static void TickRetainedCacheCleanup(void *netDriver)
     {
         if (g_RetainedCount <= 0) return;
+        const bool enabled = g_Enabled.load(std::memory_order_acquire); // TEMP F7 TOGGLE
 
         void *serverConn = nullptr;
         SafeReadPtr(netDriver, kOff_Driver_ServerConnection, &serverConn);
@@ -779,7 +787,7 @@ namespace NetBudget
 
         // Keep destroy budget tiny during FastPan/Aircraft (0.8ms) so cleanup never spikes panning;
         // once camera resets back to player, smoothly drain distant binocular structures at 1.8ms/frame (~1.5-2s).
-        const double maxCleanupMs = (profile == 0) ? 1.8 : 0.8;
+        const double maxCleanupMs = !enabled ? 4.0 : ((profile == 0) ? 1.8 : 0.8); // TEMP F7 TOGGLE
 
         const double nowSec = NowSec();
         const double cleanupStartMs = NowMs();
@@ -801,68 +809,71 @@ namespace NetBudget
                 continue;
             }
 
-            if (e.PinnedNearPlayer)
+            bool shouldDestroy = !enabled; // TEMP F7 TOGGLE
+            if (enabled)
             {
-                if (!hasPlayer)
+                if (e.PinnedNearPlayer)
                 {
-                    if ((nowSec - e.RetainStartSec) > 3.0)
+                    if (!hasPlayer)
+                    {
+                        if ((nowSec - e.RetainStartSec) > 3.0)
+                        {
+                            e.PinnedNearPlayer = false;
+                        }
+                    }
+                    else if (Dist2DSq(e.PosX, e.PosY, playerX, playerY) > unpinRadiusSq)
                     {
                         e.PinnedNearPlayer = false;
                     }
                 }
-                else if (Dist2DSq(e.PosX, e.PosY, playerX, playerY) > unpinRadiusSq)
-                {
-                    e.PinnedNearPlayer = false;
-                }
-            }
 
-            bool shouldDestroy = false;
-            if (g_HasCameraPos)
-            {
-                const float camDistSq = Dist2DSq(e.PosX, e.PosY, g_CamX, g_CamY);
-                if (camDistSq <= verifyEnterSq)
+                if (g_HasCameraPos)
                 {
-                    if (e.UnverifiedSinceSec < 0.0)
+                    const float camDistSq = Dist2DSq(e.PosX, e.PosY, g_CamX, g_CamY);
+                    if (camDistSq <= verifyEnterSq)
                     {
-                        e.UnverifiedSinceSec = nowSec;
-                    }
-                    else if ((nowSec - e.UnverifiedSinceSec) >= kRetainVerifyReturnSec)
-                    {
-                        shouldDestroy = true;
-                    }
-                }
-                else if (camDistSq >= verifyExitSq)
-                {
-                    e.UnverifiedSinceSec = -1.0;
-                }
-
-                // Fast-release distant binocular structures ONLY after the camera returns to the player character
-                // (while actively panning binoculars Left<->Right, keep them cached for full kRetainRecentViewSec!).
-                if (!e.PinnedNearPlayer)
-                {
-                    if (cameraBackAtPlayer && camDistSq > farReleaseSq)
-                    {
-                        if (e.FarSinceSec < 0.0)
+                        if (e.UnverifiedSinceSec < 0.0)
                         {
-                            e.FarSinceSec = nowSec;
+                            e.UnverifiedSinceSec = nowSec;
                         }
-                        else if ((nowSec - e.FarSinceSec) >= kRetainFarReleaseSec)
+                        else if ((nowSec - e.UnverifiedSinceSec) >= kRetainVerifyReturnSec)
                         {
                             shouldDestroy = true;
                         }
                     }
-                    else
+                    else if (camDistSq >= verifyExitSq)
                     {
-                        e.FarSinceSec = -1.0;
+                        e.UnverifiedSinceSec = -1.0;
+                    }
+
+                    // Fast-release distant binocular structures ONLY after the camera returns to the player character
+                    // (while actively panning binoculars Left<->Right, keep them cached for full kRetainRecentViewSec!).
+                    if (!e.PinnedNearPlayer)
+                    {
+                        if (cameraBackAtPlayer && camDistSq > farReleaseSq)
+                        {
+                            if (e.FarSinceSec < 0.0)
+                            {
+                                e.FarSinceSec = nowSec;
+                            }
+                            else if ((nowSec - e.FarSinceSec) >= kRetainFarReleaseSec)
+                            {
+                                shouldDestroy = true;
+                            }
+                        }
+                        else
+                        {
+                            e.FarSinceSec = -1.0;
+                        }
                     }
                 }
-            }
 
-            const double ageSec = nowSec - e.RetainStartSec;
-            const double ttl = e.PinnedNearPlayer ? kRetainPlayerMaxSec : kRetainRecentViewSec;
-            if (ageSec >= ttl)
-            {
-                shouldDestroy = true;
+                const double ageSec = nowSec - e.RetainStartSec;
+                const double ttl = e.PinnedNearPlayer ? kRetainPlayerMaxSec : kRetainRecentViewSec;
+                if (ageSec >= ttl)
+                {
+                    shouldDestroy = true;
+                }
             }
 
             if (shouldDestroy)
@@ -1077,14 +1088,18 @@ namespace NetBudget
             }
             ResetFrameBudgetsIfNeeded(netDriver);
             TickRetainedCacheCleanup(netDriver);
-            EnsureDriverVtableHooked(netDriver);
+            if (g_Enabled.load(std::memory_order_acquire)) // TEMP F7 TOGGLE
+            {
+                EnsureDriverVtableHooked(netDriver);
+            }
         }
         Orig_TickDispatch(netDriver, deltaTime);
     }
 
     static void __fastcall Hook_ReceivedBunch(void *actorChannel, void *inBunch)
     {
-        if (g_ShuttingDown.load(std::memory_order_acquire) ||
+        if (!g_Enabled.load(std::memory_order_acquire) || // TEMP F7 TOGGLE
+            g_ShuttingDown.load(std::memory_order_acquire) ||
             (g_GameThreadId != 0 && GetCurrentThreadId() != g_GameThreadId))
         {
             Orig_ReceivedBunch(actorChannel, inBunch);
@@ -1180,7 +1195,8 @@ namespace NetBudget
 
     static bool __fastcall Hook_ProcessQueuedBunches(void *actorChannel)
     {
-        if (g_ShuttingDown.load(std::memory_order_acquire) ||
+        if (!g_Enabled.load(std::memory_order_acquire) || // TEMP F7 TOGGLE
+            g_ShuttingDown.load(std::memory_order_acquire) ||
             (g_GameThreadId != 0 && GetCurrentThreadId() != g_GameThreadId))
         {
             return Orig_ProcessQueuedBunches(actorChannel);
@@ -1388,7 +1404,9 @@ namespace NetBudget
             }
         }
 
-        if (!bForDestroy && onGameThread && !g_ShuttingDown.load(std::memory_order_acquire))
+        if (!bForDestroy && onGameThread &&
+            g_Enabled.load(std::memory_order_acquire) && // TEMP F7 TOGGLE
+            !g_ShuttingDown.load(std::memory_order_acquire))
         {
             void *actor = nullptr;
             int32_t chIndex = -1;
@@ -1427,7 +1445,8 @@ namespace NetBudget
 
     static bool __fastcall Hook_ExecuteIfSafeWorldTick(void *delegateInst, void *world, int32_t tickType, float deltaSeconds)
     {
-        if (g_ShuttingDown.load(std::memory_order_acquire) ||
+        if (!g_Enabled.load(std::memory_order_acquire) || // TEMP F7 TOGGLE
+            g_ShuttingDown.load(std::memory_order_acquire) ||
             !g_AddrDeferredModUpdate ||
             (g_GameThreadId != 0 && GetCurrentThreadId() != g_GameThreadId))
         {
@@ -1604,6 +1623,11 @@ namespace NetBudget
         g_RetainedCount = 0;
     }
 
+    void SetEnabled(bool enabled) // TEMP F7 TOGGLE
+    {
+        g_Enabled.store(enabled, std::memory_order_release);
+    }
+
     void SetActiveProfile(int32_t activeProfile)
     {
         g_ActiveProfile.store(activeProfile, std::memory_order_release);
@@ -1646,6 +1670,6 @@ namespace NetBudget
 
     bool IsActive()
     {
-        return g_HooksInstalled && !g_ShuttingDown.load(std::memory_order_acquire);
+        return g_HooksInstalled && g_Enabled.load(std::memory_order_acquire) && !g_ShuttingDown.load(std::memory_order_acquire);
     }
 } // namespace NetBudget

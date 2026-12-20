@@ -22,7 +22,6 @@ struct HardwareProfile
     int32_t StreamingPoolSizeMB = 2560;
     int32_t MaxTempMemoryMB = 256;
     int32_t MaxRetainedActors = 768;
-    bool EnableParallelEngine = true;
 };
 
 static HardwareProfile g_HwProfile = {};
@@ -174,11 +173,6 @@ static HardwareProfile DetectHardwareProfile()
         }
     }
 
-    // 3. CPU logical cores -> enable parallel GC / streaming / render-pass threading on 4+ threads
-    SYSTEM_INFO si = {};
-    GetSystemInfo(&si);
-    hw.EnableParallelEngine = (si.dwNumberOfProcessors >= 4);
-
     return hw;
 }
 
@@ -231,11 +225,37 @@ static void CVarSetString(void *cvar, const wchar_t *valStr)
     reinterpret_cast<void(__fastcall *)(void *, const wchar_t *, uint32_t)>(vtbl[16])(cvar, valStr, kECVF_SetByConsole);
 }
 
-static void ApplyCVarInt(const wchar_t *name, int32_t value)
-{
-    void *cv = FindEngineCVar(name);
-    if (!cv) return;
+// --- TEMP F7 TOGGLE ---
+static std::atomic<bool> g_Enabled{true};
 
+static void PollF7Toggle()
+{
+    static bool s_PrevDown = false;
+    const bool down = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
+    if (down && !s_PrevDown)
+    {
+        HWND fg = GetForegroundWindow();
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        if (pid == GetCurrentProcessId())
+        {
+            const bool next = !g_Enabled.load(std::memory_order_acquire);
+            g_Enabled.store(next, std::memory_order_release);
+            NetBudget::SetEnabled(next);
+        }
+    }
+    s_PrevDown = down;
+}
+
+static int32_t CVarGetInt(void *cvar)
+{
+    void **vtbl = *reinterpret_cast<void ***>(cvar);
+    return reinterpret_cast<int32_t(__fastcall *)(void *)>(vtbl[18])(cvar);
+}
+
+static void CVarSetInt(void *cvar, int32_t value)
+{
+    if (!cvar) return;
     wchar_t buf[16];
     int pos = 0;
     uint32_t v = 0;
@@ -248,7 +268,6 @@ static void ApplyCVarInt(const wchar_t *name, int32_t value)
     {
         v = static_cast<uint32_t>(value);
     }
-
     wchar_t digits[12];
     int dlen = 0;
     do
@@ -256,59 +275,70 @@ static void ApplyCVarInt(const wchar_t *name, int32_t value)
         digits[dlen++] = static_cast<wchar_t>(L'0' + (v % 10u));
         v /= 10u;
     } while (v > 0);
-
-    while (dlen > 0)
-    {
-        buf[pos++] = digits[--dlen];
-    }
+    while (dlen > 0) buf[pos++] = digits[--dlen];
     buf[pos] = L'\0';
-
-    CVarSetString(cv, buf);
+    CVarSetString(cvar, buf);
 }
 
-static bool g_CVarsApplied = false;
-
-static void ApplyEngineCVarsOnceImpl()
+struct ToggleCVar
 {
-    if (g_CVarsApplied) return;
-    g_CVarsApplied = true;
+    void *Ptr;
+    int32_t OrigInt;
+    int32_t ModInt;
+};
 
-    ApplyCVarInt(L"r.Streaming.PoolSize", g_HwProfile.StreamingPoolSizeMB);
-    ApplyCVarInt(L"r.Streaming.LimitPoolSizeToVRAM", 1);
-    ApplyCVarInt(L"r.Streaming.MaxTempMemoryAllowed", g_HwProfile.MaxTempMemoryMB);
-    ApplyCVarInt(L"r.Streaming.PrioritizeMeshLODRetention", 1);
+static ToggleCVar g_CVars[20] = {};
+static int g_CVarCount = 0;
+static bool g_CVarsCaptured = false;
+static int g_LastCVarState = -1; // -1=init, 0=vanilla, 1=mod
 
-    if (NetBudget::IsActive())
+static void AddCVarInt(const wchar_t *name, int32_t modVal)
+{
+    if (g_CVarCount >= 20) return;
+    void *p = FindEngineCVar(name);
+    if (!p) return;
+    g_CVars[g_CVarCount++] = {p, CVarGetInt(p), modVal};
+}
+
+static void SyncEngineCVarsImpl(bool enabled)
+{
+    if (!g_CVarsCaptured)
     {
-        ApplyCVarInt(L"net.ProcessQueuedBunchesMillisecondLimit", 60);
+        g_CVarsCaptured = true;
+        AddCVarInt(L"r.Streaming.PoolSize", g_HwProfile.StreamingPoolSizeMB);
+        AddCVarInt(L"r.Streaming.LimitPoolSizeToVRAM", 1);
+        AddCVarInt(L"r.Streaming.MaxTempMemoryAllowed", g_HwProfile.MaxTempMemoryMB);
+        AddCVarInt(L"r.Streaming.PrioritizeMeshLODRetention", 1);
+        if (NetBudget::IsActive()) AddCVarInt(L"net.ProcessQueuedBunchesMillisecondLimit", 60);
+        AddCVarInt(L"net.ActorChannelPool", 1);
+        AddCVarInt(L"s.ForceGCAfterLevelStreamedOut", 0);
+        AddCVarInt(L"s.ContinuouslyIncrementalGCWhileLevelsPendingPurge", 1);
+        AddCVarInt(L"gc.IncrementalBeginDestroyEnabled", 1);
+        AddCVarInt(L"gc.FlushStreamingOnGC", 0);
     }
-    ApplyCVarInt(L"net.ActorChannelPool", 1);
 
-    ApplyCVarInt(L"s.ForceGCAfterLevelStreamedOut", 0);
-    ApplyCVarInt(L"s.ContinuouslyIncrementalGCWhileLevelsPendingPurge", 1);
-    ApplyCVarInt(L"gc.IncrementalBeginDestroyEnabled", 1);
-    ApplyCVarInt(L"gc.FlushStreamingOnGC", 0);
-    ApplyCVarInt(L"gc.ActorClusteringEnabled", 1);
-    ApplyCVarInt(L"gc.BlueprintClusteringEnabled", 1);
+    const int target = enabled ? 1 : 0;
+    if (g_LastCVarState == target) return;
+    g_LastCVarState = target;
 
-    if (g_HwProfile.EnableParallelEngine)
+    for (int i = 0; i < g_CVarCount; ++i)
     {
-        ApplyCVarInt(L"gc.AllowParallelGC", 1);
-        ApplyCVarInt(L"gc.MultithreadedDestructionEnabled", 1);
+        CVarSetInt(g_CVars[i].Ptr, enabled ? g_CVars[i].ModInt : g_CVars[i].OrigInt);
     }
 }
 
-static void ApplyEngineCVarsOnceOnGameThread()
+static void SyncEngineCVarsOnGameThread(bool enabled)
 {
-    if (g_CVarsApplied) return;
+    if (g_LastCVarState == (enabled ? 1 : 0)) return;
     __try
     {
-        ApplyEngineCVarsOnceImpl();
+        SyncEngineCVarsImpl(enabled);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
     }
 }
+// --- END TEMP F7 TOGGLE ---
 
 struct FVector3f
 {
@@ -408,6 +438,9 @@ static void __fastcall Hook_AddViewInformation(
     const bool isNewFrame = (g_LastFrameQpc.QuadPart == 0) || (dtSec >= 0.00025f);
     if (isNewFrame)
     {
+        PollF7Toggle(); // TEMP F7 TOGGLE
+        const bool enabled = g_Enabled.load(std::memory_order_acquire); // TEMP F7 TOGGLE
+
         NetBudget::SetGameThreadId(GetCurrentThreadId());
         NetBudget::NotifyCameraAndFrame(viewOrigin->X, viewOrigin->Y, viewOrigin->Z, dtSec * 1000.0f);
 
@@ -415,6 +448,14 @@ static void __fastcall Hook_AddViewInformation(
         if (dtSec > 0.0f && dtSec < 5.0f)
         {
             g_TotalTimeSec += dtSec;
+        }
+
+        if (!enabled) // TEMP F7 TOGGLE
+        {
+            SyncEngineCVarsOnGameThread(false);
+            s_InHook = false;
+            Orig_AddViewInformation(thisCollection, viewOrigin, screenSize, fovScreenSize, boostFactor, bOverrideLocation, duration, actorToBoostPtr);
+            return;
         }
 
         float rawSpeedMps = 0.0f;
@@ -556,7 +597,7 @@ static void __fastcall Hook_AddViewInformation(
 
         g_ActiveProfile.store(nextProfile, std::memory_order_release);
         NetBudget::SetActiveProfile(nextProfile);
-        ApplyEngineCVarsOnceOnGameThread();
+        SyncEngineCVarsOnGameThread(true); // TEMP F7 TOGGLE
 
         if (!inAircraft)
         {
@@ -594,7 +635,8 @@ static float __fastcall Hook_GetTimeBetweenGCPasses(void *thisEngine)
 {
     const float baseInterval = Orig_GetTimeBetweenGCPasses(thisEngine);
 
-    if (g_ActiveProfile.load(std::memory_order_acquire) != kProfileFastPan)
+    if (!g_Enabled.load(std::memory_order_acquire) || // TEMP F7 TOGGLE
+        g_ActiveProfile.load(std::memory_order_acquire) != kProfileFastPan)
     {
         return baseInterval;
     }
