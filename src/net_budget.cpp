@@ -7,7 +7,6 @@
 namespace NetBudget
 {
     static bool g_HooksInstalled = false;
-    static std::atomic<bool> g_Enabled{true}; // TEMP F7 TOGGLE
     static std::atomic<bool> g_ShuttingDown{false};
     static DWORD g_GameThreadId = 0;
     static std::atomic<int32_t> g_ActiveProfile{0}; // 0=Settled, 1=FastPan, 2=Aircraft
@@ -765,7 +764,6 @@ namespace NetBudget
     static void TickRetainedCacheCleanup(void *netDriver)
     {
         if (g_RetainedCount <= 0) return;
-        const bool enabled = g_Enabled.load(std::memory_order_acquire); // TEMP F7 TOGGLE
 
         void *serverConn = nullptr;
         SafeReadPtr(netDriver, kOff_Driver_ServerConnection, &serverConn);
@@ -787,7 +785,7 @@ namespace NetBudget
 
         // Keep destroy budget tiny during FastPan/Aircraft (0.8ms) so cleanup never spikes panning;
         // once camera resets back to player, smoothly drain distant binocular structures at 1.8ms/frame (~1.5-2s).
-        const double maxCleanupMs = !enabled ? 4.0 : ((profile == 0) ? 1.8 : 0.8); // TEMP F7 TOGGLE
+        const double maxCleanupMs = (profile == 0) ? 1.8 : 0.8;
 
         const double nowSec = NowSec();
         const double cleanupStartMs = NowMs();
@@ -809,71 +807,68 @@ namespace NetBudget
                 continue;
             }
 
-            bool shouldDestroy = !enabled; // TEMP F7 TOGGLE
-            if (enabled)
+            if (e.PinnedNearPlayer)
             {
-                if (e.PinnedNearPlayer)
+                if (!hasPlayer)
                 {
-                    if (!hasPlayer)
-                    {
-                        if ((nowSec - e.RetainStartSec) > 3.0)
-                        {
-                            e.PinnedNearPlayer = false;
-                        }
-                    }
-                    else if (Dist2DSq(e.PosX, e.PosY, playerX, playerY) > unpinRadiusSq)
+                    if ((nowSec - e.RetainStartSec) > 3.0)
                     {
                         e.PinnedNearPlayer = false;
                     }
                 }
-
-                if (g_HasCameraPos)
+                else if (Dist2DSq(e.PosX, e.PosY, playerX, playerY) > unpinRadiusSq)
                 {
-                    const float camDistSq = Dist2DSq(e.PosX, e.PosY, g_CamX, g_CamY);
-                    if (camDistSq <= verifyEnterSq)
+                    e.PinnedNearPlayer = false;
+                }
+            }
+
+            bool shouldDestroy = false;
+            if (g_HasCameraPos)
+            {
+                const float camDistSq = Dist2DSq(e.PosX, e.PosY, g_CamX, g_CamY);
+                if (camDistSq <= verifyEnterSq)
+                {
+                    if (e.UnverifiedSinceSec < 0.0)
                     {
-                        if (e.UnverifiedSinceSec < 0.0)
+                        e.UnverifiedSinceSec = nowSec;
+                    }
+                    else if ((nowSec - e.UnverifiedSinceSec) >= kRetainVerifyReturnSec)
+                    {
+                        shouldDestroy = true;
+                    }
+                }
+                else if (camDistSq >= verifyExitSq)
+                {
+                    e.UnverifiedSinceSec = -1.0;
+                }
+
+                // Fast-release distant binocular structures ONLY after the camera returns to the player character
+                // (while actively panning binoculars Left<->Right, keep them cached for full kRetainRecentViewSec!).
+                if (!e.PinnedNearPlayer)
+                {
+                    if (cameraBackAtPlayer && camDistSq > farReleaseSq)
+                    {
+                        if (e.FarSinceSec < 0.0)
                         {
-                            e.UnverifiedSinceSec = nowSec;
+                            e.FarSinceSec = nowSec;
                         }
-                        else if ((nowSec - e.UnverifiedSinceSec) >= kRetainVerifyReturnSec)
+                        else if ((nowSec - e.FarSinceSec) >= kRetainFarReleaseSec)
                         {
                             shouldDestroy = true;
                         }
                     }
-                    else if (camDistSq >= verifyExitSq)
+                    else
                     {
-                        e.UnverifiedSinceSec = -1.0;
-                    }
-
-                    // Fast-release distant binocular structures ONLY after the camera returns to the player character
-                    // (while actively panning binoculars Left<->Right, keep them cached for full kRetainRecentViewSec!).
-                    if (!e.PinnedNearPlayer)
-                    {
-                        if (cameraBackAtPlayer && camDistSq > farReleaseSq)
-                        {
-                            if (e.FarSinceSec < 0.0)
-                            {
-                                e.FarSinceSec = nowSec;
-                            }
-                            else if ((nowSec - e.FarSinceSec) >= kRetainFarReleaseSec)
-                            {
-                                shouldDestroy = true;
-                            }
-                        }
-                        else
-                        {
-                            e.FarSinceSec = -1.0;
-                        }
+                        e.FarSinceSec = -1.0;
                     }
                 }
+            }
 
-                const double ageSec = nowSec - e.RetainStartSec;
-                const double ttl = e.PinnedNearPlayer ? kRetainPlayerMaxSec : kRetainRecentViewSec;
-                if (ageSec >= ttl)
-                {
-                    shouldDestroy = true;
-                }
+            const double ageSec = nowSec - e.RetainStartSec;
+            const double ttl = e.PinnedNearPlayer ? kRetainPlayerMaxSec : kRetainRecentViewSec;
+            if (ageSec >= ttl)
+            {
+                shouldDestroy = true;
             }
 
             if (shouldDestroy)
@@ -1018,6 +1013,7 @@ namespace NetBudget
         g_PatchedVtables[g_PatchedVtableCount].vtableBase = vtblPtr;
         g_PatchedVtables[g_PatchedVtableCount].origFn = reinterpret_cast<FnShouldQueueBunches>(origPtr);
         ++g_PatchedVtableCount;
+        MemoryBarrier();
 
         *slotAddr = reinterpret_cast<void *>(&Hook_ShouldQueueBunchesForActorGUID);
 
@@ -1088,18 +1084,14 @@ namespace NetBudget
             }
             ResetFrameBudgetsIfNeeded(netDriver);
             TickRetainedCacheCleanup(netDriver);
-            if (g_Enabled.load(std::memory_order_acquire)) // TEMP F7 TOGGLE
-            {
-                EnsureDriverVtableHooked(netDriver);
-            }
+            EnsureDriverVtableHooked(netDriver);
         }
         Orig_TickDispatch(netDriver, deltaTime);
     }
 
     static void __fastcall Hook_ReceivedBunch(void *actorChannel, void *inBunch)
     {
-        if (!g_Enabled.load(std::memory_order_acquire) || // TEMP F7 TOGGLE
-            g_ShuttingDown.load(std::memory_order_acquire) ||
+        if (g_ShuttingDown.load(std::memory_order_acquire) ||
             (g_GameThreadId != 0 && GetCurrentThreadId() != g_GameThreadId))
         {
             Orig_ReceivedBunch(actorChannel, inBunch);
@@ -1195,8 +1187,7 @@ namespace NetBudget
 
     static bool __fastcall Hook_ProcessQueuedBunches(void *actorChannel)
     {
-        if (!g_Enabled.load(std::memory_order_acquire) || // TEMP F7 TOGGLE
-            g_ShuttingDown.load(std::memory_order_acquire) ||
+        if (g_ShuttingDown.load(std::memory_order_acquire) ||
             (g_GameThreadId != 0 && GetCurrentThreadId() != g_GameThreadId))
         {
             return Orig_ProcessQueuedBunches(actorChannel);
@@ -1353,9 +1344,10 @@ namespace NetBudget
             {
                 if (oldestNonPlayerIdx < 0) return false;
                 DestroyAndRemoveRetainedAt(oldestNonPlayerIdx);
+                if (g_RetainedCount >= kRetainedStorageCap) return false;
                 slot = g_RetainedCount++;
             }
-            else if (g_RetainedCount < g_MaxRetainedActors)
+            else if (g_RetainedCount < g_MaxRetainedActors && g_RetainedCount < kRetainedStorageCap)
             {
                 slot = g_RetainedCount++;
             }
@@ -1363,6 +1355,7 @@ namespace NetBudget
             {
                 if (oldestNonPlayerIdx < 0) return false;
                 DestroyAndRemoveRetainedAt(oldestNonPlayerIdx);
+                if (g_RetainedCount >= kRetainedStorageCap) return false;
                 slot = g_RetainedCount++;
             }
         }
@@ -1404,9 +1397,7 @@ namespace NetBudget
             }
         }
 
-        if (!bForDestroy && onGameThread &&
-            g_Enabled.load(std::memory_order_acquire) && // TEMP F7 TOGGLE
-            !g_ShuttingDown.load(std::memory_order_acquire))
+        if (!bForDestroy && onGameThread && !g_ShuttingDown.load(std::memory_order_acquire))
         {
             void *actor = nullptr;
             int32_t chIndex = -1;
@@ -1445,8 +1436,7 @@ namespace NetBudget
 
     static bool __fastcall Hook_ExecuteIfSafeWorldTick(void *delegateInst, void *world, int32_t tickType, float deltaSeconds)
     {
-        if (!g_Enabled.load(std::memory_order_acquire) || // TEMP F7 TOGGLE
-            g_ShuttingDown.load(std::memory_order_acquire) ||
+        if (g_ShuttingDown.load(std::memory_order_acquire) ||
             !g_AddrDeferredModUpdate ||
             (g_GameThreadId != 0 && GetCurrentThreadId() != g_GameThreadId))
         {
@@ -1623,11 +1613,6 @@ namespace NetBudget
         g_RetainedCount = 0;
     }
 
-    void SetEnabled(bool enabled) // TEMP F7 TOGGLE
-    {
-        g_Enabled.store(enabled, std::memory_order_release);
-    }
-
     void SetActiveProfile(int32_t activeProfile)
     {
         g_ActiveProfile.store(activeProfile, std::memory_order_release);
@@ -1670,6 +1655,6 @@ namespace NetBudget
 
     bool IsActive()
     {
-        return g_HooksInstalled && g_Enabled.load(std::memory_order_acquire) && !g_ShuttingDown.load(std::memory_order_acquire);
+        return g_HooksInstalled && !g_ShuttingDown.load(std::memory_order_acquire);
     }
 } // namespace NetBudget

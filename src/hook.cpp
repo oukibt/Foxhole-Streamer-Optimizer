@@ -437,14 +437,17 @@ namespace HookEngine
             copiedSrc += di.len;
         }
 
+        if (copiedSrc > sizeof(InstalledHook::origBytes)) return false;
+
         WriteAbsJump64(dst, reinterpret_cast<uintptr_t>(target + copiedSrc));
         dst += 14;
 
         g_TrampolineUsed = static_cast<size_t>(dst - g_TrampolinePage);
         FlushInstructionCache(GetCurrentProcess(), detourStub, static_cast<SIZE_T>(dst - detourStub));
 
+        const size_t protectLen = (copiedSrc < 8) ? 8 : copiedSrc;
         DWORD oldProt = 0;
-        if (!VirtualProtect(target, copiedSrc, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+        if (!VirtualProtect(target, protectLen, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
 
         InstalledHook rec = {};
         rec.target = target;
@@ -455,6 +458,9 @@ namespace HookEngine
         memset(patch, 0x90, copiedSrc);
         patch[0] = 0xE9;
         *reinterpret_cast<int32_t *>(patch + 1) = static_cast<int32_t>(relToStub);
+
+        *outOriginal = trampCode;
+        MemoryBarrier();
 
         if (copiedSrc >= 8)
         {
@@ -472,10 +478,9 @@ namespace HookEngine
         }
 
         DWORD dummy = 0;
-        VirtualProtect(target, copiedSrc, oldProt, &dummy);
-        FlushInstructionCache(GetCurrentProcess(), target, copiedSrc);
+        VirtualProtect(target, protectLen, oldProt, &dummy);
+        FlushInstructionCache(GetCurrentProcess(), target, protectLen);
 
-        *outOriginal = trampCode;
         g_Hooks[g_HookCount++] = rec;
         return true;
     }
