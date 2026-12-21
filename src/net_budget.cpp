@@ -9,28 +9,59 @@ namespace NetBudget
     static bool g_HooksInstalled = false;
     static std::atomic<bool> g_ShuttingDown{false};
     static DWORD g_GameThreadId = 0;
-    static std::atomic<int32_t> g_ActiveProfile{0}; // 0=Settled, 1=FastPan, 2=Aircraft
 
-    // Constant gameplay/world geometry tuning (identical across all PCs)
-    static constexpr float kInstantLoadRadiusM = 50.0f;
-    static constexpr float kInstantLoadRadiusCm = kInstantLoadRadiusM * 100.0f;
-    static constexpr float kRetainAroundPlayerRadiusM = 85.0f;
-    static constexpr float kRetainUnpinHysteresisM = 20.0f;
-    static constexpr double kRetainRecentViewSec = 8.0;
-    static constexpr double kRetainFarReleaseSec = 0.6;
-    static constexpr float kFarReleaseCm = 9000.0f;
-    static constexpr float kCameraBackAtPlayerCm = 2500.0f;
-    static constexpr int32_t kMaxNonPlayerRetained = 384;
+    static constexpr float kInstantCamRadiusM = 50.0f;
+    static constexpr float kInstantCharRadiusM = 50.0f;
+    static constexpr float kInstantMaxSpeedMps = 28.0f;
+
+    static constexpr float kBaseRadiusM = 60.0f;
+    static constexpr float kForwardPitchGainM = 30.0f;
+    static constexpr float kBackwardPitchShrinkM = 20.0f;
+    static constexpr float kMinBackRadiusM = 25.0f;
+    static constexpr float kPitchCurvePower = 1.0f;
+    static constexpr float kInnerCoreFraction = 0.72f;
+
+    static constexpr float kHeightBaselineM = 20.0f;
+    static constexpr float kHeightScalePerMeter = 0.032f;
+    static constexpr float kMaxHeightScale = 2.6f;
+    static constexpr float kMaxRadiusCapM = 200.0f;
+
+    static constexpr float kDownscaleHoldSec = 2.0f;
+    static constexpr float kDownscaleDecaySec = 1.5f;
+    static constexpr float kFarBufferHoldSec = 25.0f;
+    static constexpr float kFarBufferMaxDistanceM = 550.0f;
+    static constexpr int32_t kFarBufferMaxObjects = 1400;
+    static constexpr bool kFarBufferSleepMode = true;
+    static constexpr float kCharPinRadiusM = 50.0f;
+
+    static constexpr float kSpawnBudgetMaxMs = 15.0f;
+    static constexpr float kSpawnBudgetMinMs = 5.0f;
+    static constexpr float kModRebuildBudgetMaxMs = 15.0f;
+    static constexpr float kModRebuildBudgetMinMs = 5.0f;
+    static constexpr float kCleanupBudgetIdleMs = 4.5f;
+    static constexpr float kCleanupBudgetMovingMs = 1.0f;
+    static constexpr float kSpeedScaleRefMps = 32.0f;
+    static constexpr float kHeightBudgetRefM = 40.0f;
+
+    static constexpr float kRetainUnpinHysteresisM = 15.0f;
     static constexpr double kRetainPlayerMaxSec = 180.0;
-    static constexpr double kRetainVerifyReturnSec = 2.5;
-    static constexpr float kVerifyEnterCm = 4800.0f; // 48m: well inside server relevancy for all structures
-    static constexpr float kVerifyExitCm = 5800.0f;  // 58m hysteresis
+    static constexpr double kNearVerifyStructureSec = 1.25;
+    static constexpr double kNearVerifyVolatileSec = 0.85;
+    static constexpr double kFarVerifyStructureSec = 1.05;
+    static constexpr double kFarVerifyVolatileSec = 0.75;
+    static constexpr float kVerifyMarginCm = 450.0f;
+    static constexpr float kMaxGuaranteedVerifyEnterCm = 4200.0f;
+    static constexpr float kVerifyCloseMarginCm = 900.0f; 
+    static constexpr float kVerifyHysteresisCm = 800.0f;
 
-    // Dynamic hardware-scaled cache capacity (set at startup from system RAM & GPU VRAM)
-    static constexpr int32_t kRetainedStorageCap = 1024;
-    static int32_t g_MaxRetainedActors = 768;
+    static constexpr int32_t kNearBufferStorageCap = 512;
+    static constexpr int32_t kFarBufferStorageCap = 2048;
+    static constexpr uint8_t kMaxSavedTickComps = 16;
+    static constexpr int32_t kMaxSleepHidePerFrame = 24;
+    static constexpr int32_t kMaxPreWakePerFrame = 36;
+    static constexpr float kSleepHideHysteresisM = 5.0f;
+    static int32_t g_MaxNearPinnedActors = 512;
 
-    // High-resolution QPC timer
     static LARGE_INTEGER g_QpcFreq = {};
     static double g_MsPerTick = 0.0;
 
@@ -69,20 +100,56 @@ namespace NetBudget
     static constexpr size_t kOff_Conn_KeepMapHashSize = 0x13F8;
 
     static constexpr size_t kOff_Driver_ServerConnection = 0x88;
+    static constexpr size_t kOff_Driver_GuidCache = 0x150;
     static constexpr size_t kOff_DriverVtbl_IsServer = 0x350;
     static constexpr size_t kOff_DriverVtbl_ShouldQueue = 0x388;
+
+    static constexpr size_t kOff_GuidCache_Data = 0x00;
+    static constexpr size_t kOff_GuidCache_AllocNum = 0x08;
+    static constexpr size_t kOff_GuidCache_NumFree = 0x34;
+    static constexpr size_t kOff_GuidCache_InlineHash = 0x38;
+    static constexpr size_t kOff_GuidCache_SecondaryHash = 0x40;
+    static constexpr size_t kOff_GuidCache_HashSize = 0x48;
+    static constexpr size_t kGuidCacheElemStride = 0x38;
+    static constexpr size_t kOff_GuidElem_ObjIdx = 0x08;
+    static constexpr size_t kOff_GuidElem_ObjSerial = 0x0C;
+    static constexpr size_t kOff_GuidElem_NextId = 0x30;
 
     static constexpr size_t kOff_UObj_InternalIndex = 0x0C;
     static constexpr size_t kOff_UObj_ClassPrivate = 0x10;
     static constexpr size_t kOff_UObj_NamePrivate = 0x18;
     static constexpr size_t kOff_UStruct_SuperStruct = 0x40;
 
+    static constexpr size_t kOff_Actor_PrimaryTickFlags = 0x32;
+    static constexpr size_t kOff_Actor_PrimaryTickState = 0x33;
     static constexpr size_t kOff_Actor_Flags58 = 0x58;
     static constexpr size_t kOff_Actor_Flags5C = 0x5C;
+    static constexpr size_t kOff_Actor_RepVelocity = 0x60;
+    static constexpr size_t kOff_Actor_NetCullDistSq = 0x100;
     static constexpr size_t kOff_Actor_RootComponent = 0x130;
+    static constexpr size_t kOff_Actor_OwnedCompsData = 0x198;
+    static constexpr size_t kOff_Actor_OwnedCompsMax = 0x1A0;
+    static constexpr size_t kOff_Actor_OwnedCompsInlineBits = 0x1A8;
+    static constexpr size_t kOff_Actor_OwnedCompsSecondBits = 0x1B8;
+    static constexpr size_t kOff_Actor_OwnedCompsNumBits = 0x1C0;
     static constexpr size_t kOff_ActorVtbl_GetWorld = 0x150;
     static constexpr size_t kOff_ActorVtbl_PreDestroyFromRep = 0x1F0;
+    static constexpr size_t kOff_ActorVtbl_SetHiddenInGame = 0x2E0;
+    static constexpr size_t kOff_Comp_PrimaryTickFlags = 0x3A;
+    static constexpr size_t kOff_Comp_PrimaryTickState = 0x3B;
+    static constexpr size_t kOff_CompVtbl_SetCompTickEnabled = 0x328;
     static constexpr size_t kOff_Controller_Pawn = 0x248;
+    static constexpr size_t kOff_Controller_Character = 0x258;
+    static constexpr size_t kOff_PC_AcknowledgedPawn = 0x298;
+    static constexpr size_t kOff_PC_PlayerCameraManager = 0x2B0;
+    static constexpr size_t kOff_PC_SpectatorPawn = 0x540;
+    static constexpr size_t kOff_CamMgr_POV_Location = 0x1A20;
+    static constexpr size_t kOff_CamMgr_POV_Rotation = 0x1A2C;
+    static constexpr size_t kOff_Character_Movement = 0x288;
+    static constexpr size_t kOff_MoveComp_Velocity = 0x0C4;
+    static constexpr size_t kOff_SimChar_OccupiedStructure = 0x09F0;
+    static constexpr size_t kOff_SimChar_CurrentVehicle = 0x0A00;
+    static constexpr size_t kOff_SimVehicle_FlagsB2A = 0x0B2A;
     static constexpr size_t kOff_SceneComp_WorldTrans = 0x1D0;
 
     static constexpr size_t kOff_Bunch_Flags28 = 0x28;
@@ -98,13 +165,9 @@ namespace NetBudget
     static constexpr size_t kOff_Delegate_WeakObjSerial = 0x0C;
     static constexpr size_t kOff_Delegate_MethodPtr = 0x10;
 
-    //
-
     static constexpr uint8_t kCloseReason_Dormancy = 1;
     static constexpr uint8_t kCloseReason_LevelUnloaded = 2;
     static constexpr uint8_t kCloseReason_Relevancy = 3;
-
-    //
 
     struct FUObjectItem
     {
@@ -118,8 +181,6 @@ namespace NetBudget
 
     static constexpr int32_t kUObjFlag_UnreachableOrPendingKill = 0x21000000;
 
-    //
-
     using FnTickDispatch = void(__fastcall *)(void *netDriver, float deltaTime);
     using FnReceivedBunch = void(__fastcall *)(void *actorChannel, void *inBunch);
     using FnProcessQueuedBunches = bool(__fastcall *)(void *actorChannel);
@@ -128,6 +189,10 @@ namespace NetBudget
     using FnDriverIsServer = bool(__fastcall *)(void *netDriver);
     using FnExecuteIfSafeWorldTick = bool(__fastcall *)(void *delegateInst, void *world, int32_t tickType, float deltaSeconds);
     using FnActorDestroy = bool(__fastcall *)(void *actor, bool bNetForce, bool bShouldModifyLevel);
+    using FnActorSetEnableCollision = void(__fastcall *)(void *actor, bool bNewActorEnableCollision);
+    using FnActorSetTickEnabled = void(__fastcall *)(void *actor, bool bEnabled);
+    using FnActorSetHiddenInGame = void(__fastcall *)(void *actor, bool bNewHidden);
+    using FnCompSetTickEnabled = void(__fastcall *)(void *comp, bool bEnabled);
     using FnActorGetWorld = void *(__fastcall *)(void *actor);
     using FnPreDestroyFromRep = void(__fastcall *)(void *actor);
 
@@ -137,22 +202,48 @@ namespace NetBudget
     static FnActorChannelCleanUp Orig_ActorChannelCleanUp = nullptr;
     static FnExecuteIfSafeWorldTick Orig_ExecuteIfSafeWorldTick = nullptr;
     static FnActorDestroy Engine_ActorDestroy = nullptr;
+    static FnActorSetEnableCollision Engine_SetActorEnableCollision = nullptr;
+    static FnActorSetTickEnabled Engine_SetActorTickEnabled = nullptr;
     static void *g_AddrDeferredModUpdate = nullptr;
-
-    //
 
     static FUObjectItem ***g_GUObjectChunksPtr = nullptr;
     static int32_t *g_GUObjectNumElementsPtr = nullptr;
     static uint8_t *g_FNamePoolBase = nullptr;
 
-    //
+    enum class ActorKind : uint8_t
+    {
+        Unknown = 0
+        OtherActor = 1,
+        PawnOrChar = 2,
+        SimCharacter = 3,
+        GroundVehicle = 4,
+        AirVehicle = 5,
+        PlayerImposter = 6,
+        BuildGhost = 7,
+        BuildSite = 8,
+        Structure = 9,
+        StaticWorldProp = 10,
+        VolatileWorldProp = 11,
+    };
 
+    struct ClassKindCacheEntry
+    {
+        const void *Cls;
+        ActorKind Kind;
+    };
+
+    static constexpr uint32_t kClassKindCacheMask = 255u;
+    static ClassKindCacheEntry g_ClassKindCache[256] = {};
+
+    static void *g_ClassActor = nullptr;
+    static void *g_ClassPawn = nullptr;
     static void *g_ClassStructure = nullptr;
     static void *g_ClassBuildSite = nullptr;
     static void *g_ClassBuildGhost = nullptr;
-
-    // 
-
+    static void *g_ClassSimCharacter = nullptr;
+    static void *g_ClassSimVehicle = nullptr;
+    static void *g_ClassAirVehicle = nullptr;
+    static void *g_ClassPlayerImposter = nullptr;
 
     struct PatchedVtableEntry
     {
@@ -165,55 +256,105 @@ namespace NetBudget
     static PatchedVtableEntry g_PatchedVtables[kMaxPatchedVtables] = {};
     static int g_PatchedVtableCount = 0;
 
-    //
-
-    static thread_local bool g_ForceQueueLatch = false;
+    static thread_local uint8_t g_ForceQueueLatchMode = 0;
     static thread_local bool g_BypassedDeferInDispatch = false;
     static thread_local bool g_InstantNearBypassed = false;
+    static thread_local bool g_ReclaimedRetainedInDispatch = false;
     static thread_local void *g_LatchBunch = nullptr;
     static thread_local void *g_LatchConn = nullptr;
+    static thread_local void *g_LatchDriver = nullptr;
 
-    //
-
-    struct QueuedPosEntry
+    struct alignas(16) QueuedPosEntry
     {
         uint32_t NetGuid;
         float PosX;
         float PosY;
+        uint16_t Stamp;
+        uint8_t HighPriority;
+        uint8_t Pad;
     };
+    static_assert(sizeof(QueuedPosEntry) == 16, "QueuedPosEntry must be 16 bytes");
 
-    static constexpr uint32_t kQueuedPosMask = 511u;
-    static QueuedPosEntry g_QueuedPosCache[512] = {};
+    static constexpr uint32_t kQueuedPosSetMask = 511u;
+    static constexpr uint32_t kQueuedPosWays = 4u;
+    alignas(64) static QueuedPosEntry g_QueuedPosCache[2048] = {};
+    static uint16_t g_QueuedPosClock = 1;
 
-    static inline void CacheQueuedPos(uint32_t guid, float x, float y)
+    static inline void CacheQueuedPos(uint32_t guid, float x, float y, bool highPriority)
     {
         if (guid == 0) return;
-        QueuedPosEntry &e = g_QueuedPosCache[guid & kQueuedPosMask];
+        const uint32_t base = ((guid >> 1u) & kQueuedPosSetMask) * kQueuedPosWays;
+        const uint16_t stamp = ++g_QueuedPosClock;
+
+        uint32_t targetIdx = base;
+        uint16_t bestAge = 0;
+        bool foundEmptyOrMatch = false;
+
+        for (uint32_t w = 0; w < kQueuedPosWays; ++w)
+        {
+            const uint32_t idx = base + w;
+            if (g_QueuedPosCache[idx].NetGuid == guid)
+            {
+                targetIdx = idx;
+                foundEmptyOrMatch = true;
+                break;
+            }
+            if (!foundEmptyOrMatch && g_QueuedPosCache[idx].NetGuid == 0)
+            {
+                targetIdx = idx;
+                foundEmptyOrMatch = true;
+            }
+            else if (!foundEmptyOrMatch)
+            {
+                const uint16_t age = static_cast<uint16_t>(stamp - g_QueuedPosCache[idx].Stamp);
+                if (w == 0 || age >= bestAge)
+                {
+                    bestAge = age;
+                    targetIdx = idx;
+                }
+            }
+        }
+
+        QueuedPosEntry &e = g_QueuedPosCache[targetIdx];
         e.NetGuid = guid;
         e.PosX = x;
         e.PosY = y;
+        e.Stamp = stamp;
+        e.HighPriority = highPriority ? 1u : 0u;
     }
 
-    static inline bool LookupQueuedPos(uint32_t guid, float *outX, float *outY)
+    static inline bool LookupQueuedPos(uint32_t guid, float *outX, float *outY, bool *outHighPriority)
     {
         if (guid == 0) return false;
-        const QueuedPosEntry &e = g_QueuedPosCache[guid & kQueuedPosMask];
-        if (e.NetGuid != guid) return false;
-        *outX = e.PosX;
-        *outY = e.PosY;
-        return true;
+        const uint32_t base = ((guid >> 1u) & kQueuedPosSetMask) * kQueuedPosWays;
+        for (uint32_t w = 0; w < kQueuedPosWays; ++w)
+        {
+            const QueuedPosEntry &e = g_QueuedPosCache[base + w];
+            if (e.NetGuid == guid)
+            {
+                *outX = e.PosX;
+                *outY = e.PosY;
+                if (outHighPriority) *outHighPriority = (e.HighPriority != 0u);
+                return true;
+            }
+        }
+        return false;
     }
 
     static inline void EraseQueuedPos(uint32_t guid)
     {
         if (guid == 0) return;
-        QueuedPosEntry &e = g_QueuedPosCache[guid & kQueuedPosMask];
-        if (e.NetGuid == guid) e.NetGuid = 0;
+        const uint32_t base = ((guid >> 1u) & kQueuedPosSetMask) * kQueuedPosWays;
+        for (uint32_t w = 0; w < kQueuedPosWays; ++w)
+        {
+            if (g_QueuedPosCache[base + w].NetGuid == guid)
+            {
+                g_QueuedPosCache[base + w].NetGuid = 0;
+            }
+        }
     }
 
-    //
-
-    struct RetainedActorEntry
+    struct NearPinnedEntry
     {
         uint32_t NetGuid;
         void *Actor;
@@ -222,90 +363,213 @@ namespace NetBudget
         void *Driver;
         float PosX;
         float PosY;
-        float PosZ;
-        bool PinnedNearPlayer;
+        float VerifyEnterCm;
+        float VerifyExitCm;
+        float UnpinRadiusCm;
+        bool FastVerify;
+        bool IsVehicle;
+        bool HadCollision;
+        bool HadVisible;
+        bool ActorTickDisabled;
+        bool TicksProcessed;
+        bool PendingUnpinDestroy;
+        uint8_t SavedTickCompCount;
+        int32_t SavedTickCompIdx[kMaxSavedTickComps];
         double RetainStartSec;
         double UnverifiedSinceSec;
-        double FarSinceSec;
     };
 
-    static RetainedActorEntry g_Retained[kRetainedStorageCap] = {};
-    static int32_t g_RetainedCount = 0;
+    alignas(64) static uint32_t g_NearGuids[kNearBufferStorageCap] = {};
+    static NearPinnedEntry g_NearEntries[kNearBufferStorageCap] = {};
+    static int32_t g_NearCount = 0;
 
-    //
+    struct FarRetainedEntry
+    {
+        uint32_t NetGuid;
+        void *Actor;
+        int32_t InternalIndex;
+        int32_t SerialNumber;
+        void *Driver;
+        float PosX;
+        float PosY;
+        float VerifyEnterCm;
+        float VerifyExitCm;
+        bool FastVerify;
+        bool HadCollision;
+        bool CollisionDisabled;
+        bool HadVisible;
+        bool HiddenDisabled;
+        bool ActorTickDisabled;
+        bool TicksProcessed;
+        uint8_t SavedTickCompCount;
+        int32_t SavedTickCompIdx[kMaxSavedTickComps];
+        double RetainStartSec;
+        double UnverifiedSinceSec;
+    };
+
+    alignas(64) static uint32_t g_FarGuids[kFarBufferStorageCap] = {};
+    static FarRetainedEntry g_FarEntries[kFarBufferStorageCap] = {};
+    static int32_t g_FarCount = 0;
 
     static bool g_HasCameraPos = false;
     static float g_CamX = 0.0f;
     static float g_CamY = 0.0f;
     static float g_CamZ = 0.0f;
+    static float g_CamSpeed2DMps = 0.0f;
+    static float g_CamTiltSin = 0.34202014f;
+    static float g_CamFwd2DX = 1.0f;
+    static float g_CamFwd2DY = 0.0f;
+
     static bool g_HasPlayerPos = false;
     static float g_PlayerX = 0.0f;
     static float g_PlayerY = 0.0f;
-    static double g_BaseFrameMs = 6.0;
-    static double g_LastFrameTotalNetMs = 0.0;
+    static float g_PlayerZ = 0.0f;
+    static bool g_HasPrevPlayerPos = false;
+    static float g_PrevPlayerX = 0.0f;
+    static float g_PrevPlayerY = 0.0f;
+    static double g_PrevPlayerTimeSec = 0.0;
+    static float g_PlayerSpeed2DMps = 0.0f;
+    static void *g_LocalActiveVehicle = nullptr;
 
-    //
+    static float g_RawHeightScale = 1.0f;
+    static float g_BufferedHeightScale = 1.0f;
+    static float g_DownscalePeakScale = 1.0f;
+    static double g_DownscaleHoldUntilSec = -100.0;
+    static double g_LastFrustumUpdateSec = 0.0;
+
+    static double g_BaseFrameMs = 5.0;
+    static double g_LastFrameTotalNetMs = 0.0;
+    static double g_TickDispatchStartMs = 0.0;
 
     static double g_LastFrameResetMs = 0.0;
     static void *g_LastDriverPtr = nullptr;
 
     static bool g_PrevFrameHadBacklog = false;
     static bool g_PrevFrameHadMapBacklog = false;
+    static int32_t g_PrevFrameRing1Deferred = 0;
+    static int32_t g_PrevFrameRing2Deferred = 0;
 
     static double g_FrameNetSpawnMs = 0.0;
     static int32_t g_FrameNetSpawnCount = 0;
     static int32_t g_FrameMapSpawnCount = 0;
     static int32_t g_FrameQueueDeferredCount = 0;
     static int32_t g_FrameMapDeferredCount = 0;
+    static int32_t g_FrameRing1Deferred = 0;
+    static int32_t g_FrameRing2Deferred = 0;
+    static double g_FrameCleanupDestroyMs = 0.0;
+    static double g_FrameCollisionToggleMs = 0.0;
+    static int32_t g_FrameSleepHideCount = 0;
+    static int32_t g_FramePreWakeCount = 0;
 
     static double g_FrameModRebuildMs = 0.0;
     static int32_t g_FrameModRebuildCount = 0;
 
-    static double GetActorSpawnBudgetMs(int32_t profile)
+    static inline float Dist2DSq(float ax, float ay, float bx, float by)
     {
-        double ceilMs = 10.0;
-        double targetFrameMs = 18.0;
-        double floorMs = 4.0;
-        if (profile == 2)
-        {
-            ceilMs = 3.5;
-            targetFrameMs = 12.5;
-            floorMs = 2.0;
-        }
-        else if (profile == 1)
-        {
-            ceilMs = 4.5;
-            targetFrameMs = 13.0;
-            floorMs = 2.5;
-        }
-
-        double headroomMs = targetFrameMs - g_BaseFrameMs;
-        if (headroomMs < floorMs) headroomMs = floorMs;
-        return (ceilMs < headroomMs) ? ceilMs : headroomMs;
+        const float dx = ax - bx;
+        const float dy = ay - by;
+        return dx * dx + dy * dy;
     }
 
-    static double GetModRebuildBudgetMs(int32_t profile)
+    static inline float ComputeContinuousPressure()
     {
-        double ceilMs = 6.5;
-        double targetFrameMs = 18.0;
-        double floorMs = 2.5;
-        if (profile == 2)
+        const float speedRatio = g_CamSpeed2DMps / kSpeedScaleRefMps;
+
+        float excessHeightM = 0.0f;
+        if (g_HasCameraPos && g_HasPlayerPos)
         {
-            ceilMs = 2.5;
-            targetFrameMs = 12.5;
-            floorMs = 1.0;
+            const float hM = (g_CamZ - g_PlayerZ) * 0.01f;
+            if (hM > kHeightBaselineM)
+            {
+                excessHeightM = hM - kHeightBaselineM;
+            }
         }
-        else if (profile == 1)
+        const float heightRatio = excessHeightM / kHeightBudgetRefM;
+
+        float p = (speedRatio > heightRatio) ? speedRatio : heightRatio;
+        if (p < 0.0f) p = 0.0f;
+        else if (p > 1.0f) p = 1.0f;
+        return p;
+    }
+
+    static double GetActorSpawnBudgetMs()
+    {
+        const float p = ComputeContinuousPressure();
+        const double budgetMs = static_cast<double>(kSpawnBudgetMaxMs + (kSpawnBudgetMinMs - kSpawnBudgetMaxMs) * p);
+        return (budgetMs < 0.1) ? 0.1 : budgetMs;
+    }
+
+    static double GetModRebuildBudgetMs()
+    {
+        const float p = ComputeContinuousPressure();
+        const double budgetMs = static_cast<double>(kModRebuildBudgetMaxMs + (kModRebuildBudgetMinMs - kModRebuildBudgetMaxMs) * p);
+        return (budgetMs < 0.1) ? 0.1 : budgetMs;
+    }
+
+    static inline bool IsWithinInstantRadius(float x, float y)
+    {
+        if (!g_HasCameraPos || !g_HasPlayerPos) return false;
+        if (kInstantMaxSpeedMps > 0.0f && g_CamSpeed2DMps > kInstantMaxSpeedMps) return false;
+
+        constexpr float camRadCm = kInstantCamRadiusM * 100.0f;
+        constexpr float charRadCm = kInstantCharRadiusM * 100.0f;
+
+        return (Dist2DSq(x, y, g_CamX, g_CamY) <= camRadCm * camRadCm) &&
+               (Dist2DSq(x, y, g_PlayerX, g_PlayerY) <= charRadCm * charRadCm);
+    }
+
+    static inline float EvalDirectionalRadiusM(float x, float y, float heightScale, float *outDist2DM)
+    {
+        const float dxCm = x - g_CamX;
+        const float dyCm = y - g_CamY;
+        const float distCm = sqrtf(dxCm * dxCm + dyCm * dyCm);
+        const float distM = distCm * 0.01f;
+        if (outDist2DM) *outDist2DM = distM;
+
+        float dot2D = 1.0f;
+        if (distCm > 1.0f)
         {
-            ceilMs = 3.0;
-            targetFrameMs = 13.0;
-            floorMs = 1.5;
+            const float invDist = 1.0f / distCm;
+            dot2D = (dxCm * invDist) * g_CamFwd2DX + (dyCm * invDist) * g_CamFwd2DY;
+            if (dot2D > 1.0f) dot2D = 1.0f;
+            else if (dot2D < -1.0f) dot2D = -1.0f;
         }
 
-        // Account for actor spawn time already spent in this frame so Spawn + ModRebuild never stack into a spike.
-        double headroomMs = targetFrameMs - g_BaseFrameMs - (g_FrameNetSpawnMs * 0.65);
-        if (headroomMs < floorMs) headroomMs = floorMs;
-        return (ceilMs < headroomMs) ? ceilMs : headroomMs;
+        float tiltFactor = g_CamTiltSin;
+        if constexpr (kPitchCurvePower != 1.0f)
+        {
+            if (tiltFactor > 0.0f && tiltFactor < 1.0f)
+            {
+                tiltFactor = powf(tiltFactor, kPitchCurvePower);
+            }
+        }
+
+        const float fwdM = kBaseRadiusM + kForwardPitchGainM * tiltFactor;
+        float backM = kBaseRadiusM - kBackwardPitchShrinkM * tiltFactor;
+        if (backM < kMinBackRadiusM) backM = kMinBackRadiusM;
+        if (backM > fwdM) backM = fwdM;
+
+        const float midM = 0.5f * (fwdM + backM);
+        const float halfSpanM = 0.5f * (fwdM - backM);
+
+        float dirRadiusM = heightScale * (midM + halfSpanM * dot2D);
+        if (dirRadiusM > kMaxRadiusCapM) dirRadiusM = kMaxRadiusCapM;
+        if (dirRadiusM < 1.0f) dirRadiusM = 1.0f;
+        return dirRadiusM;
+    }
+
+    static inline uint8_t ComputeDistanceRing(float x, float y)
+    {
+        if (IsWithinInstantRadius(x, y)) return 0u;
+        if (!g_HasCameraPos) return 2u;
+
+        float dist2DM = 0.0f;
+        const float dirRadiusM = EvalDirectionalRadiusM(x, y, g_RawHeightScale, &dist2DM);
+        const float rho = dist2DM / dirRadiusM;
+
+        if (rho <= kInnerCoreFraction) return
+        if (rho <= 1.0f) return
+        return
     }
 
     static bool SafeReadPtr(const void *base, size_t offset, void **outPtr)
@@ -476,53 +740,235 @@ namespace NetBudget
         }
     }
 
-    static bool IsRetainableStructure(const void *actor)
+    static ActorKind ClassifyUClass(const void *leafCls)
     {
         __try
         {
-            if (!actor) return false;
-            const uint8_t *a = reinterpret_cast<const uint8_t *>(actor);
+            if (!leafCls) return ActorKind::Unknown;
 
-            const uint8_t f58 = a[kOff_Actor_Flags58];
-            const uint8_t f5c = a[kOff_Actor_Flags5C];
-            if ((f58 & 0x42u) != 0 || (f5c & 0x08u) != 0) return false;
+            const uint32_t slot = static_cast<uint32_t>((reinterpret_cast<uintptr_t>(leafCls) >> 4) & kClassKindCacheMask);
+            if (g_ClassKindCache[slot].Cls == leafCls)
+            {
+                return g_ClassKindCache[slot].Kind;
+            }
 
-            const void *cls = *reinterpret_cast<const void *const *>(a + kOff_UObj_ClassPrivate);
+            ActorKind kind = ActorKind::Unknown;
+            const void *cls = leafCls;
             for (int hop = 0; cls && hop < 24; ++hop)
             {
-                if (g_ClassBuildSite && cls == g_ClassBuildSite) return false;
-                if (g_ClassBuildGhost && cls == g_ClassBuildGhost) return false;
-                if (g_ClassStructure && cls == g_ClassStructure) return true;
+                if (g_ClassAirVehicle && cls == g_ClassAirVehicle) { kind = ActorKind::AirVehicle; break; }
+                if (g_ClassPlayerImposter && cls == g_ClassPlayerImposter) { kind = ActorKind::PlayerImposter; break; }
+                if (g_ClassSimVehicle && cls == g_ClassSimVehicle) { kind = ActorKind::GroundVehicle; break; }
+                if (g_ClassSimCharacter && cls == g_ClassSimCharacter) { kind = ActorKind::SimCharacter; break; }
+                if (g_ClassPawn && cls == g_ClassPawn) { kind = ActorKind::PawnOrChar; break; }
+                if (g_ClassBuildGhost && cls == g_ClassBuildGhost) { kind = ActorKind::BuildGhost; break; }
+                if (g_ClassBuildSite && cls == g_ClassBuildSite) { kind = ActorKind::BuildSite; break; }
+                if (g_ClassStructure && cls == g_ClassStructure) { kind = ActorKind::Structure; break; }
+                if (g_ClassActor && cls == g_ClassActor) { kind = ActorKind::OtherActor; break; }
 
-                if (!g_ClassStructure || !g_ClassBuildSite || !g_ClassBuildGhost)
+                const uint32_t compIdx = *reinterpret_cast<const uint32_t *>(
+                    reinterpret_cast<const uint8_t *>(cls) + kOff_UObj_NamePrivate);
+                char nameBuf[64];
+                if (SafeReadFNameAscii(compIdx, nameBuf, sizeof(nameBuf)))
                 {
-                    const uint32_t compIdx = *reinterpret_cast<const uint32_t *>(
-                        reinterpret_cast<const uint8_t *>(cls) + kOff_UObj_NamePrivate);
-                    char nameBuf[64];
-                    if (SafeReadFNameAscii(compIdx, nameBuf, sizeof(nameBuf)))
+                    if (strcmp(nameBuf, "AirVehicle") == 0)
                     {
-                        if (strcmp(nameBuf, "BuildSite") == 0)
-                        {
-                            g_ClassBuildSite = const_cast<void *>(cls);
-                            return false;
-                        }
-                        if (strcmp(nameBuf, "BuildGhost") == 0)
-                        {
-                            g_ClassBuildGhost = const_cast<void *>(cls);
-                            return false;
-                        }
-                        if (strcmp(nameBuf, "Structure") == 0)
-                        {
-                            g_ClassStructure = const_cast<void *>(cls);
-                            return true;
-                        }
+                        g_ClassAirVehicle = const_cast<void *>(cls);
+                        kind = ActorKind::AirVehicle;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "PlayerImposter") == 0)
+                    {
+                        g_ClassPlayerImposter = const_cast<void *>(cls);
+                        kind = ActorKind::PlayerImposter;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "SimVehicle") == 0)
+                    {
+                        g_ClassSimVehicle = const_cast<void *>(cls);
+                        kind = ActorKind::GroundVehicle;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "SimCharacter") == 0)
+                    {
+                        g_ClassSimCharacter = const_cast<void *>(cls);
+                        kind = ActorKind::SimCharacter;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "Pawn") == 0)
+                    {
+                        g_ClassPawn = const_cast<void *>(cls);
+                        kind = ActorKind::PawnOrChar;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "BuildGhost") == 0)
+                    {
+                        g_ClassBuildGhost = const_cast<void *>(cls);
+                        kind = ActorKind::BuildGhost;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "BuildSite") == 0)
+                    {
+                        g_ClassBuildSite = const_cast<void *>(cls);
+                        kind = ActorKind::BuildSite;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "Structure") == 0)
+                    {
+                        g_ClassStructure = const_cast<void *>(cls);
+                        kind = ActorKind::Structure;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "Resource") == 0 ||
+                        strcmp(nameBuf, "DestructibleProp") == 0 ||
+                        strcmp(nameBuf, "ClientFoliageReplacement") == 0 ||
+                        strcmp(nameBuf, "EnvironmentModification") == 0)
+                    {
+                        kind = ActorKind::StaticWorldProp;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "ItemPickup") == 0 ||
+                        strcmp(nameBuf, "OfflineCharacter") == 0)
+                    {
+                        kind = ActorKind::VolatileWorldProp;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "Actor") == 0)
+                    {
+                        g_ClassActor = const_cast<void *>(cls);
+                        kind = ActorKind::OtherActor;
+                        break;
+                    }
+                    if (strcmp(nameBuf, "Object") == 0)
+                    {
+                        break;
                     }
                 }
 
                 cls = *reinterpret_cast<const void *const *>(
                     reinterpret_cast<const uint8_t *>(cls) + kOff_UStruct_SuperStruct);
             }
-            return false;
+
+            if (kind != ActorKind::Unknown)
+            {
+                g_ClassKindCache[slot].Cls = leafCls;
+                g_ClassKindCache[slot].Kind = kind;
+            }
+            return kind;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return ActorKind::Unknown;
+        }
+    }
+
+    static ActorKind ClassifyObjectOrArchetype(const void *obj)
+    {
+        __try
+        {
+            if (!obj) return ActorKind::Unknown;
+            const void *cls = *reinterpret_cast<const void *const *>(
+                reinterpret_cast<const uint8_t *>(obj) + kOff_UObj_ClassPrivate);
+            if (!cls) return ActorKind::Unknown;
+
+            const ActorKind k = ClassifyUClass(cls);
+            if (k != ActorKind::Unknown) return k;
+
+            const uint32_t compIdx = *reinterpret_cast<const uint32_t *>(
+                reinterpret_cast<const uint8_t *>(cls) + kOff_UObj_NamePrivate);
+            char nameBuf[64];
+            if (SafeReadFNameAscii(compIdx, nameBuf, sizeof(nameBuf)))
+            {
+                if (strcmp(nameBuf, "Class") == 0 || strcmp(nameBuf, "BlueprintGeneratedClass") == 0)
+                {
+                    return ClassifyUClass(obj);
+                }
+            }
+            return ActorKind::Unknown;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return ActorKind::Unknown;
+        }
+    }
+
+    static ActorKind LookupArchetypeKind(const void *driver, uint32_t archGuid)
+    {
+        __try
+        {
+            if (!driver || archGuid < 2u) return ActorKind::Unknown;
+
+            const uint8_t *gc = *reinterpret_cast<const uint8_t *const *>(
+                reinterpret_cast<const uint8_t *>(driver) + kOff_Driver_GuidCache);
+            if (!gc) return ActorKind::Unknown;
+
+            const int32_t allocNum = *reinterpret_cast<const int32_t *>(gc + kOff_GuidCache_AllocNum);
+            const int32_t numFree = *reinterpret_cast<const int32_t *>(gc + kOff_GuidCache_NumFree);
+            if (allocNum <= numFree) return ActorKind::Unknown;
+
+            const int32_t hashSize = *reinterpret_cast<const int32_t *>(gc + kOff_GuidCache_HashSize);
+            if (hashSize <= 0 || (hashSize & (hashSize - 1)) != 0) return ActorKind::Unknown;
+
+            const int32_t *secondaryHash = *reinterpret_cast<const int32_t *const *>(gc + kOff_GuidCache_SecondaryHash);
+            const int32_t *hashTable = secondaryHash
+                                           ? secondaryHash
+                                           : reinterpret_cast<const int32_t *>(gc + kOff_GuidCache_InlineHash);
+
+            const uint32_t bucket = archGuid & static_cast<uint32_t>(hashSize - 1);
+            int32_t idx = hashTable[bucket];
+            if (idx < 0) return ActorKind::Unknown;
+
+            const uint8_t *elementsData = *reinterpret_cast<const uint8_t *const *>(gc + kOff_GuidCache_Data);
+            if (!elementsData) return ActorKind::Unknown;
+
+            for (int step = 0; step < 64 && idx >= 0 && idx < allocNum; ++step)
+            {
+                const uint8_t *elem = elementsData + (static_cast<size_t>(idx) * kGuidCacheElemStride);
+                const uint32_t key = *reinterpret_cast<const uint32_t *>(elem);
+                if (key == archGuid)
+                {
+                    const int32_t objIdx = *reinterpret_cast<const int32_t *>(elem + kOff_GuidElem_ObjIdx);
+                    const int32_t objSerial = *reinterpret_cast<const int32_t *>(elem + kOff_GuidElem_ObjSerial);
+                    if (objIdx <= 0) return ActorKind::Unknown;
+
+                    FUObjectItem item = {};
+                    if (!SafeReadUObjectItem(objIdx, &item) || !item.Object) return ActorKind::Unknown;
+                    if (objSerial != 0 && item.SerialNumber != objSerial) return ActorKind::Unknown;
+                    if ((item.Flags & kUObjFlag_UnreachableOrPendingKill) != 0) return ActorKind::Unknown;
+
+                    return ClassifyObjectOrArchetype(item.Object);
+                }
+                idx = *reinterpret_cast<const int32_t *>(elem + kOff_GuidElem_NextId);
+            }
+            return ActorKind::Unknown;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return ActorKind::Unknown;
+        }
+    }
+
+    static bool IsParkedGroundVehicle(const void *actor)
+    {
+        __try
+        {
+            if (!actor || actor == g_LocalActiveVehicle) return false;
+            const uint8_t *a = reinterpret_cast<const uint8_t *>(actor);
+
+            if ((a[kOff_SimVehicle_FlagsB2A] & 0x20u) != 0) return false;
+
+            const float *repVel = reinterpret_cast<const float *>(a + kOff_Actor_RepVelocity);
+            const float repSpeedSq = repVel[0] * repVel[0] + repVel[1] * repVel[1] + repVel[2] * repVel[2];
+            if (!(repSpeedSq <= 25.0f)) return false;
+
+            const uint8_t *moveComp = *reinterpret_cast<const uint8_t *const *>(a + kOff_Character_Movement);
+            if (moveComp)
+            {
+                const float *vel = reinterpret_cast<const float *>(moveComp + kOff_MoveComp_Velocity);
+                const float moveSpeedSq = vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2];
+                if (!(moveSpeedSq <= 25.0f)) return false;
+            }
+            return true;
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
@@ -530,18 +976,268 @@ namespace NetBudget
         }
     }
 
-    static bool SafeGetLocalPlayerPos(const void *conn, float *outX, float *outY, float *outZ)
+    static bool ReadActorVerifyRadii(const void *actor, float charPinCapM, float closeCamDistCm, float *outVerifyEnterCm, float *outVerifyExitCm, float *outPinRadiusCm, float *outUnpinRadiusCm)
     {
-        if (!conn) return false;
-        void *pc = nullptr;
-        if (!SafeReadPtr(conn, kOff_Conn_PlayerController, &pc) || !pc) return false;
-        void *pawn = nullptr;
-        if (!SafeReadPtr(pc, kOff_Controller_Pawn, &pawn) || !pawn) return false;
+        __try
+        {
+            if (!actor) return false;
+            const uint8_t *a = reinterpret_cast<const uint8_t *>(actor);
+            const uint8_t f58 = a[kOff_Actor_Flags58];
+            const float cullDistSq = *reinterpret_cast<const float *>(a + kOff_Actor_NetCullDistSq);
 
+            float cullDistCm = 6000.0f;
+            if ((f58 & 0x10u) !=
+            {
+                cullDistCm = 15000.0f;
+            }
+            else if (cullDistSq >= 1.0e6f && cullDistSq <= 4.0e8f)
+            {
+                cullDistCm = sqrtf(cullDistSq);
+            }
+            if (cullDistCm < 3000.0f) cullDistCm = 3000.0f;
+            if (cullDistCm > 15000.0f) cullDistCm = 15000.0f;
+
+            float verifyEnter = cullDistCm - kVerifyMarginCm;
+            if (verifyEnter > kMaxGuaranteedVerifyEnterCm)
+            {
+                verifyEnter = kMaxGuaranteedVerifyEnterCm;
+            }
+            if (closeCamDistCm > 2800.0f)
+            {
+                float closeCap = closeCamDistCm - kVerifyCloseMarginCm;
+                if (closeCap < 2500.0f) closeCap = 2500.0f;
+                if (verifyEnter > closeCap) verifyEnter = closeCap;
+            }
+            if (verifyEnter < 2200.0f) verifyEnter = 2200.0f;
+
+            const float verifyExit = verifyEnter + kVerifyHysteresisCm;
+            const float maxPin = charPinCapM * 100.0f;
+            const float maxUnpin = (charPinCapM + kRetainUnpinHysteresisM) * 100.0f;
+
+            *outVerifyEnterCm = verifyEnter;
+            *outVerifyExitCm = verifyExit;
+            *outPinRadiusCm = (maxPin <= 0.0f) ? 0.0f : ((maxPin < cullDistCm) ? maxPin : cullDistCm);
+            *outUnpinRadiusCm = (maxPin <= 0.0f) ? 0.0f : ((maxUnpin < (cullDistCm + 1500.0f)) ? maxUnpin : (cullDistCm + 1500.0f));
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    static inline bool IsLiveUObjectPtr(void *obj)
+    {
+        if (!obj) return false;
         int32_t idx = -1;
-        if (!SafeReadI32(pawn, kOff_UObj_InternalIndex, &idx) || !IsUObjectAlive(pawn, idx, 0)) return false;
+        return SafeReadI32(obj, kOff_UObj_InternalIndex, &idx) && IsUObjectAlive(obj, idx, 0);
+    }
 
-        return SafeReadActorWorldPos(pawn, outX, outY, outZ);
+    static bool SafeReadCameraManagerPOV(const void *pc, float *outX, float *outY, float *outZ, float *outTiltSin, float *outFwdX, float *outFwdY)
+    {
+        __try
+        {
+            if (!pc) return false;
+            void *camMgr = nullptr;
+            if (!SafeReadPtr(pc, kOff_PC_PlayerCameraManager, &camMgr) || !IsLiveUObjectPtr(camMgr)) return false;
+
+            const uint8_t *cm = reinterpret_cast<const uint8_t *>(camMgr);
+            const float *loc = reinterpret_cast<const float *>(cm + kOff_CamMgr_POV_Location);
+            const float *rot = reinterpret_cast<const float *>(cm + kOff_CamMgr_POV_Rotation);
+
+            const float cx = loc[0], cy = loc[1], cz = loc[2];
+            const float pitchDeg = rot[0], yawDeg = rot[1];
+
+            if (!(fabsf(cx) < 1.0e8f && fabsf(cy) < 1.0e8f && fabsf(cz) < 1.0e8f)) return false;
+            if (!(fabsf(pitchDeg) < 10000.0f && fabsf(yawDeg) < 10000.0f)) return false;
+            if (cx == 0.0f && cy == 0.0f && cz == 0.0f && pitchDeg == 0.0f && yawDeg == 0.0f) return false;
+
+            float normPitch = fmodf(pitchDeg, 360.0f);
+            if (normPitch > 180.0f) normPitch -= 360.0f;
+            if (normPitch < -180.0f) normPitch += 360.0f;
+
+            float tiltDeg = 20.0f;
+            if (normPitch <= -90.0f) tiltDeg = 0.0f;
+            else if (normPitch >= 0.0f) tiltDeg = 90.0f;
+            else tiltDeg = 90.0f + normPitch;
+
+            constexpr float kDegToRad = 0.017453292519943295f;
+            float tiltSin = sinf(tiltDeg * kDegToRad);
+            if (tiltSin < 0.0f) tiltSin = 0.0f;
+            else if (tiltSin > 1.0f) tiltSin = 1.0f;
+
+            const float yawRad = yawDeg * kDegToRad;
+            *outX = cx;
+            *outY = cy;
+            *outZ = cz;
+            *outTiltSin = tiltSin;
+            *outFwdX = cosf(yawRad);
+            *outFwdY = sinf(yawRad);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    static bool SafeQueryPlayerAndCamera(const void *conn, float *outPx, float *outPy, float *outPz, void **outActiveVehicle)
+    {
+        if (outActiveVehicle) *outActiveVehicle = nullptr;
+        if (!conn) return false;
+
+        void *pc = nullptr;
+        if (!SafeReadPtr(conn, kOff_Conn_PlayerController, &pc) || !IsLiveUObjectPtr(pc)) return false;
+
+        float cx = 0.0f, cy = 0.0f, cz = 0.0f, tiltSin = 0.34202014f, fwdX = 1.0f, fwdY = 0.0f;
+        if (SafeReadCameraManagerPOV(pc, &cx, &cy, &cz, &tiltSin, &fwdX, &fwdY))
+        {
+            g_CamX = cx;
+            g_CamY = cy;
+            g_CamZ = cz;
+            g_CamTiltSin = tiltSin;
+            g_CamFwd2DX = fwdX;
+            g_CamFwd2DY = fwdY;
+            g_HasCameraPos = true;
+        }
+
+        void *specPawn = nullptr;
+        SafeReadPtr(pc, kOff_PC_SpectatorPawn, &specPawn);
+
+        void *pawn = nullptr;
+        if (!SafeReadPtr(pc, kOff_Controller_Pawn, &pawn) || !IsLiveUObjectPtr(pawn))
+        {
+            pawn = nullptr;
+            if (!SafeReadPtr(pc, kOff_PC_AcknowledgedPawn, &pawn) || !IsLiveUObjectPtr(pawn))
+            {
+                pawn = nullptr;
+                if (!SafeReadPtr(pc, kOff_Controller_Character, &pawn) || !IsLiveUObjectPtr(pawn))
+                {
+                    pawn = nullptr;
+                }
+            }
+        }
+
+        if (!pawn || (specPawn && pawn == specPawn))
+        {
+            return false;
+        }
+
+        const ActorKind pk = ClassifyObjectOrArchetype(pawn);
+        if (pk == ActorKind::AirVehicle || pk == ActorKind::GroundVehicle)
+        {
+            if (outActiveVehicle) *outActiveVehicle = pawn;
+            return SafeReadActorWorldPos(pawn, outPx, outPy, outPz);
+        }
+        if (pk == ActorKind::SimCharacter)
+        {
+            void *veh = nullptr;
+            if (SafeReadPtr(pawn, kOff_SimChar_CurrentVehicle, &veh) && IsLiveUObjectPtr(veh))
+            {
+                if (outActiveVehicle) *outActiveVehicle = veh;
+                if (SafeReadActorWorldPos(veh, outPx, outPy, outPz)) return true;
+            }
+
+            void *occStruct = nullptr;
+            if (SafeReadPtr(pawn, kOff_SimChar_OccupiedStructure, &occStruct) && IsLiveUObjectPtr(occStruct))
+            {
+                if (SafeReadActorWorldPos(occStruct, outPx, outPy, outPz)) return true;
+            }
+
+            return SafeReadActorWorldPos(pawn, outPx, outPy, outPz);
+        }
+        if (pk == ActorKind::PawnOrChar)
+        {
+            return false;
+        }
+
+        return SafeReadActorWorldPos(pawn, outPx, outPy, outPz);
+    }
+
+    static void UpdateDynamicFrustumAndPlayer(void *netDriver)
+    {
+        const double nowSec = NowSec();
+
+        bool gotPlayer = false;
+        void *serverConn = nullptr;
+        if (netDriver && SafeReadPtr(netDriver, kOff_Driver_ServerConnection, &serverConn) && serverConn)
+        {
+            float px = 0.0f, py = 0.0f, pz = 0.0f;
+            void *activeVeh = nullptr;
+            if (SafeQueryPlayerAndCamera(serverConn, &px, &py, &pz, &activeVeh))
+            {
+                if (g_HasPrevPlayerPos && nowSec > g_PrevPlayerTimeSec)
+                {
+                    const float dtP = static_cast<float>(nowSec - g_PrevPlayerTimeSec);
+                    if (dtP > 0.0002f && dtP < 1.0f)
+                    {
+                        const float step2DM = sqrtf(Dist2DSq(px, py, g_PrevPlayerX, g_PrevPlayerY)) * 0.01f;
+                        if (step2DM > 250.0f)
+                        {
+                            g_PlayerSpeed2DMps = 0.0f;
+                        }
+                        else
+                        {
+                            const float rawMps = step2DM / dtP;
+                            g_PlayerSpeed2DMps = g_PlayerSpeed2DMps * 0.65f + rawMps * 0.35f;
+                        }
+                    }
+                }
+                g_PrevPlayerX = px;
+                g_PrevPlayerY = py;
+                g_PrevPlayerTimeSec = nowSec;
+                g_HasPrevPlayerPos = true;
+
+                g_PlayerX = px;
+                g_PlayerY = py;
+                g_PlayerZ = pz;
+                g_LocalActiveVehicle = activeVeh;
+                g_HasPlayerPos = true;
+                gotPlayer = true;
+            }
+        }
+
+        if (!gotPlayer)
+        {
+            g_HasPlayerPos = false;
+            g_HasPrevPlayerPos = false;
+            g_PlayerSpeed2DMps = 0.0f;
+            g_LocalActiveVehicle = nullptr;
+        }
+
+        float rawScale = 1.0f;
+        if (g_HasCameraPos && g_HasPlayerPos)
+        {
+            const float camAboveCharM = (g_CamZ - g_PlayerZ) * 0.01f;
+            if (camAboveCharM > kHeightBaselineM)
+            {
+                rawScale = 1.0f + (camAboveCharM - kHeightBaselineM) * kHeightScalePerMeter;
+            }
+            if (rawScale > kMaxHeightScale) rawScale = kMaxHeightScale;
+            if (rawScale < 1.0f) rawScale = 1.0f;
+        }
+        g_RawHeightScale = rawScale;
+
+        float dtSec = (g_LastFrustumUpdateSec > 0.0) ? static_cast<float>(nowSec - g_LastFrustumUpdateSec) : 0.016f;
+        if (dtSec < 0.0f || dtSec > 0.5f) dtSec = 0.016f;
+        g_LastFrustumUpdateSec = nowSec;
+
+        if (rawScale >= g_BufferedHeightScale - 0.01f)
+        {
+            if (rawScale > g_BufferedHeightScale)
+            {
+                g_BufferedHeightScale = rawScale;
+            }
+            g_DownscalePeakScale = g_BufferedHeightScale;
+            g_DownscaleHoldUntilSec = nowSec + static_cast<double>(kDownscaleHoldSec);
+        }
+        else if (nowSec >= g_DownscaleHoldUntilSec)
+        {
+            const float span = (g_DownscalePeakScale > rawScale) ? (g_DownscalePeakScale - rawScale) : 1.0f;
+            const float step = (span / kDownscaleDecaySec) * dtSec;
+            g_BufferedHeightScale -= step;
+            if (g_BufferedHeightScale < rawScale) g_BufferedHeightScale = rawScale;
+        }
     }
 
     static bool SafeDestroyActorFromRep(void *actor)
@@ -555,7 +1251,6 @@ namespace NetBudget
             uint8_t *vtbl = *reinterpret_cast<uint8_t **>(actor);
             if (!vtbl) return false;
 
-            // Match UActorChannel::CleanUp: only destroy actors that still belong to a valid UWorld.
             auto fnGetWorld = *reinterpret_cast<FnActorGetWorld *>(vtbl + kOff_ActorVtbl_GetWorld);
             if (!fnGetWorld || !fnGetWorld(actor)) return false;
 
@@ -570,21 +1265,240 @@ namespace NetBudget
         }
     }
 
-    static inline float Dist2DSq(float ax, float ay, float bx, float by)
+    static bool SafeSetActorCollision(void *actor, bool enable)
     {
-        const float dx = ax - bx;
-        const float dy = ay - by;
-        return dx * dx + dy * dy;
+        __try
+        {
+            if (!actor || !Engine_SetActorEnableCollision) return false;
+            const uint8_t f5c = *(reinterpret_cast<const uint8_t *>(actor) + kOff_Actor_Flags5C);
+            if ((f5c & 0x08u) != 0) return
+            const bool curEnabled = ((f5c & 0x04u) != 0);
+            if (curEnabled == enable) return true;
+
+            uint8_t *vtbl = *reinterpret_cast<uint8_t **>(actor);
+            if (!vtbl) return false;
+
+            auto fnGetWorld = *reinterpret_cast<FnActorGetWorld *>(vtbl + kOff_ActorVtbl_GetWorld);
+            if (!fnGetWorld || !fnGetWorld(actor)) return false;
+
+            Engine_SetActorEnableCollision(actor, enable);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
     }
 
-    static inline bool IsWithinInstantRadius(float x, float y, int32_t profile)
+    static bool SafeSetActorHidden(void *actor, bool hidden)
     {
-        const float maxSq = kInstantLoadRadiusCm * kInstantLoadRadiusCm;
-        // Objects within 50m of the player character ALWAYS load instantly in 1 frame.
-        if (g_HasPlayerPos && Dist2DSq(x, y, g_PlayerX, g_PlayerY) <= maxSq) return true;
-        // Objects within 50m of the camera load instantly in 1 frame once settled (not while flying fast in binoculars/aircraft).
-        if (profile == 0 && g_HasCameraPos && Dist2DSq(x, y, g_CamX, g_CamY) <= maxSq) return true;
-        return false;
+        __try
+        {
+            if (!actor) return false;
+            const uint8_t f58 = *(reinterpret_cast<const uint8_t *>(actor) + kOff_Actor_Flags58);
+            const uint8_t f5c = *(reinterpret_cast<const uint8_t *>(actor) + kOff_Actor_Flags5C);
+            if ((f5c & 0x08u) != 0) return
+            const bool curHidden = ((f58 & 0x01u) != 0);
+            if (curHidden == hidden) return true;
+
+            uint8_t *vtbl = *reinterpret_cast<uint8_t **>(actor);
+            if (!vtbl) return false;
+
+            auto fnGetWorld = *reinterpret_cast<FnActorGetWorld *>(vtbl + kOff_ActorVtbl_GetWorld);
+            if (!fnGetWorld || !fnGetWorld(actor)) return false;
+
+            auto fnSetHidden = *reinterpret_cast<FnActorSetHiddenInGame *>(vtbl + kOff_ActorVtbl_SetHiddenInGame);
+            if (!fnSetHidden) return false;
+
+            fnSetHidden(actor, hidden);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    static void SafeSleepActorAndComponentTicks(
+        void *actor,
+        bool *outActorTickDisabled,
+        int32_t *outSavedCompIdx,
+        uint8_t *outSavedCompCount)
+    {
+        *outActorTickDisabled = false;
+        *outSavedCompCount = 0;
+        __try
+        {
+            if (!actor) return;
+            const uint8_t *a = reinterpret_cast<const uint8_t *>(actor);
+            if ((a[kOff_Actor_Flags5C] & 0x08u) != 0) return;
+
+            uint8_t *actorVtbl = *reinterpret_cast<uint8_t **>(actor);
+            if (!actorVtbl) return;
+            auto fnGetWorld = *reinterpret_cast<FnActorGetWorld *>(actorVtbl + kOff_ActorVtbl_GetWorld);
+            if (!fnGetWorld || !fnGetWorld(actor)) return;
+
+            if (Engine_SetActorTickEnabled &&
+                (a[kOff_Actor_PrimaryTickFlags] & 0x02u) != 0 &&
+                a[kOff_Actor_PrimaryTickState] != 0)
+            {
+                Engine_SetActorTickEnabled(actor, false);
+                *outActorTickDisabled = true;
+            }
+
+            const uint8_t *elemsData = *reinterpret_cast<const uint8_t *const *>(a + kOff_Actor_OwnedCompsData);
+            const int32_t maxElems = *reinterpret_cast<const int32_t *>(a + kOff_Actor_OwnedCompsMax);
+            const int32_t numBits = *reinterpret_cast<const int32_t *>(a + kOff_Actor_OwnedCompsNumBits);
+            if (!elemsData || numBits <= 0 || maxElems < numBits || numBits > 512) return;
+
+            const uint32_t *secBits = *reinterpret_cast<const uint32_t *const *>(a + kOff_Actor_OwnedCompsSecondBits);
+            const uint32_t *bitWords = secBits
+                                           ? secBits
+                                           : reinterpret_cast<const uint32_t *>(a + kOff_Actor_OwnedCompsInlineBits);
+            if (!secBits && numBits > 128) return;
+
+            uint8_t savedCount = 0;
+            for (int32_t bitIdx = 0; bitIdx < numBits && savedCount < kMaxSavedTickComps; ++bitIdx)
+            {
+                if ((bitWords[bitIdx >> 5] & (1u << (bitIdx & 31))) == 0) continue;
+
+                void *comp = *reinterpret_cast<void *const *>(elemsData + static_cast<size_t>(bitIdx) * 16u);
+                if (!comp) continue;
+
+                int32_t compObjIdx = -1;
+                if (!SafeReadI32(comp, kOff_UObj_InternalIndex, &compObjIdx) || !IsUObjectAlive(comp, compObjIdx, 0))
+                {
+                    continue;
+                }
+
+                const uint8_t *c = reinterpret_cast<const uint8_t *>(comp);
+                if ((c[kOff_Comp_PrimaryTickFlags] & 0x02u) == 0 || c[kOff_Comp_PrimaryTickState] == 0)
+                {
+                    continue;
+                }
+
+                uint8_t *compVtbl = *reinterpret_cast<uint8_t **>(comp);
+                if (!compVtbl) continue;
+                auto fnSetCompTick = *reinterpret_cast<FnCompSetTickEnabled *>(compVtbl + kOff_CompVtbl_SetCompTickEnabled);
+                if (!fnSetCompTick) continue;
+
+                fnSetCompTick(comp, false);
+                outSavedCompIdx[savedCount++] = compObjIdx;
+            }
+            *outSavedCompCount = savedCount;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+    }
+
+    static void SafeRestoreActorAndComponentTicks(
+        void *actor,
+        bool actorTickDisabled,
+        const int32_t *savedCompIdx,
+        uint8_t savedCompCount)
+    {
+        if (!actor || (!actorTickDisabled && savedCompCount == 0)) return;
+        __try
+        {
+            const uint8_t *a = reinterpret_cast<const uint8_t *>(actor);
+            if ((a[kOff_Actor_Flags5C] & 0x08u) != 0) return;
+
+            uint8_t *actorVtbl = *reinterpret_cast<uint8_t **>(actor);
+            if (!actorVtbl) return;
+            auto fnGetWorld = *reinterpret_cast<FnActorGetWorld *>(actorVtbl + kOff_ActorVtbl_GetWorld);
+            if (!fnGetWorld || !fnGetWorld(actor)) return;
+
+            if (actorTickDisabled && Engine_SetActorTickEnabled)
+            {
+                Engine_SetActorTickEnabled(actor, true);
+            }
+
+            if (savedCompCount == 0 || !savedCompIdx) return;
+
+            const uint8_t *elemsData = *reinterpret_cast<const uint8_t *const *>(a + kOff_Actor_OwnedCompsData);
+            const int32_t maxElems = *reinterpret_cast<const int32_t *>(a + kOff_Actor_OwnedCompsMax);
+            const int32_t numBits = *reinterpret_cast<const int32_t *>(a + kOff_Actor_OwnedCompsNumBits);
+            if (!elemsData || numBits <= 0 || maxElems < numBits || numBits > 512) return;
+
+            const uint32_t *secBits = *reinterpret_cast<const uint32_t *const *>(a + kOff_Actor_OwnedCompsSecondBits);
+            const uint32_t *bitWords = secBits
+                                           ? secBits
+                                           : reinterpret_cast<const uint32_t *>(a + kOff_Actor_OwnedCompsInlineBits);
+            if (!secBits && numBits > 128) return;
+
+            uint8_t remaining = savedCompCount;
+            for (int32_t bitIdx = 0; bitIdx < numBits && remaining > 0; ++bitIdx)
+            {
+                if ((bitWords[bitIdx >> 5] & (1u << (bitIdx & 31))) == 0) continue;
+
+                void *comp = *reinterpret_cast<void *const *>(elemsData + static_cast<size_t>(bitIdx) * 16u);
+                if (!comp) continue;
+
+                int32_t compObjIdx = -1;
+                if (!SafeReadI32(comp, kOff_UObj_InternalIndex, &compObjIdx)) continue;
+
+                bool matched = false;
+                for (uint8_t k = 0; k < savedCompCount; ++k)
+                {
+                    if (savedCompIdx[k] == compObjIdx)
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) continue;
+                --remaining;
+
+                if (!IsUObjectAlive(comp, compObjIdx, 0)) continue;
+                uint8_t *compVtbl = *reinterpret_cast<uint8_t **>(comp);
+                if (!compVtbl) continue;
+                auto fnSetCompTick = *reinterpret_cast<FnCompSetTickEnabled *>(compVtbl + kOff_CompVtbl_SetCompTickEnabled);
+                if (fnSetCompTick)
+                {
+                    fnSetCompTick(comp, true);
+                }
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+    }
+
+    static inline float EvalOffscreenSleepRadiusM(float x, float y, float *outDist2DM)
+    {
+        const float dxCm = x - g_CamX;
+        const float dyCm = y - g_CamY;
+        const float distCm = sqrtf(dxCm * dxCm + dyCm * dyCm);
+        const float distM = distCm * 0.01f;
+        if (outDist2DM) *outDist2DM = distM;
+
+        float dot2D = 1.0f;
+        if (distCm > 1.0f)
+        {
+            const float invDist = 1.0f / distCm;
+            dot2D = (dxCm * invDist) * g_CamFwd2DX + (dyCm * invDist) * g_CamFwd2DY;
+            if (dot2D > 1.0f) dot2D = 1.0f;
+            else if (dot2D < -1.0f) dot2D = -1.0f;
+        }
+
+        const float fwdVisM = 44.0f + 46.0f * g_CamTiltSin;
+        const float backVisM = 38.0f;
+        const float midM = 0.5f * (fwdVisM + backVisM);
+        const float halfSpanM = 0.5f * (fwdVisM - backVisM);
+
+        float visRadiusM = g_BufferedHeightScale * (midM + halfSpanM * dot2D);
+        if (visRadiusM < 36.0f) visRadiusM = 36.0f;
+        return visRadiusM;
+    }
+
+    static inline bool IsImmediateCombatOrGameplayKind(ActorKind kind)
+    {
+        return (kind != ActorKind::Unknown &&
+                kind != ActorKind::Structure &&
+                kind != ActorKind::BuildSite &&
+                kind != ActorKind::StaticWorldProp &&
+                kind != ActorKind::VolatileWorldProp);
     }
 
     using FnBunchSerialize = void(__fastcall *)(void *ar, void *data, int64_t lenBytes);
@@ -592,9 +1506,11 @@ namespace NetBudget
     using FnBunchSerializeInt = void(__fastcall *)(void *ar, uint32_t *val, uint32_t maxVal);
     using FnBunchSerializeIntPacked = void(__fastcall *)(void *ar, uint32_t *val);
 
-    // Non-destructive peek of spawn Location from an open FInBunch positioned at SerializeNewActor.
-    static bool PeekSpawnLocInner(void *inBunch, void *conn, uint32_t expectedNetGuid, float *outX, float *outY, float *outZ)
+    static bool PeekSpawnBunchInner(void *inBunch, void *conn, uint32_t expectedNetGuid, uint32_t *outArchGuid, bool *outHasLoc, float *outX, float *outY, float *outZ)
     {
+        *outArchGuid = 0;
+        *outHasLoc = false;
+
         uint8_t *vtbl = *reinterpret_cast<uint8_t **>(inBunch);
         if (!vtbl) return false;
 
@@ -614,6 +1530,7 @@ namespace NetBudget
         uint32_t archGuid = 0;
         fnSerPacked(inBunch, &archGuid);
         if ((b[kOff_Bunch_Flags28] & 0x80u) != 0 || archGuid == 1u) return false;
+        *outArchGuid = archGuid;
 
         if (conn)
         {
@@ -622,20 +1539,20 @@ namespace NetBudget
             {
                 uint32_t levelGuid = 0;
                 fnSerPacked(inBunch, &levelGuid);
-                if ((b[kOff_Bunch_Flags28] & 0x80u) != 0 || levelGuid == 1u) return false;
+                if ((b[kOff_Bunch_Flags28] & 0x80u) != 0 || levelGuid == 1u) return true;
             }
         }
 
         uint8_t bSerLoc = 0;
         fnSerBits(inBunch, &bSerLoc, 1);
-        if ((b[kOff_Bunch_Flags28] & 0x80u) != 0 || (bSerLoc & 1u) == 0u) return false;
+        if ((b[kOff_Bunch_Flags28] & 0x80u) != 0 || (bSerLoc & 1u) == 0u) return true;
 
         const uint32_t bunchNetVer = *reinterpret_cast<const uint32_t *>(b + kOff_Bunch_EngineNetVer);
         uint8_t bQuantized = 1;
         if (bunchNetVer >= 13u)
         {
             fnSerBits(inBunch, &bQuantized, 1);
-            if ((b[kOff_Bunch_Flags28] & 0x80u) != 0) return false;
+            if ((b[kOff_Bunch_Flags28] & 0x80u) != 0) return true;
         }
 
         float x = 0.0f, y = 0.0f, z = 0.0f;
@@ -643,7 +1560,7 @@ namespace NetBudget
         {
             uint32_t bits = 0;
             fnSerInt(inBunch, &bits, 24u);
-            if ((b[kOff_Bunch_Flags28] & 0x80u) != 0 || bits >= 24u) return false;
+            if ((b[kOff_Bunch_Flags28] & 0x80u) != 0 || bits >= 24u) return true;
 
             const uint32_t bias = 1u << (bits + 1u);
             const uint32_t maxVal = 1u << (bits + 2u);
@@ -651,7 +1568,7 @@ namespace NetBudget
             fnSerInt(inBunch, &rx, maxVal);
             fnSerInt(inBunch, &ry, maxVal);
             fnSerInt(inBunch, &rz, maxVal);
-            if ((b[kOff_Bunch_Flags28] & 0x80u) != 0) return false;
+            if ((b[kOff_Bunch_Flags28] & 0x80u) != 0) return true;
 
             x = static_cast<float>(static_cast<int32_t>(rx) - static_cast<int32_t>(bias)) * 0.1f;
             y = static_cast<float>(static_cast<int32_t>(ry) - static_cast<int32_t>(bias)) * 0.1f;
@@ -661,21 +1578,26 @@ namespace NetBudget
         {
             float xyz[3] = {};
             fnSerBytes(inBunch, xyz, 12);
-            if ((b[kOff_Bunch_Flags28] & 0x80u) != 0) return false;
+            if ((b[kOff_Bunch_Flags28] & 0x80u) != 0) return true;
             x = xyz[0];
             y = xyz[1];
             z = xyz[2];
         }
 
-        if (!(fabsf(x) < 1.0e7f && fabsf(y) < 1.0e7f && fabsf(z) < 1.0e7f)) return false;
-        *outX = x;
-        *outY = y;
-        *outZ = z;
+        if (fabsf(x) < 1.0e7f && fabsf(y) < 1.0e7f && fabsf(z) < 1.0e7f)
+        {
+            *outX = x;
+            *outY = y;
+            *outZ = z;
+            *outHasLoc = true;
+        }
         return true;
     }
 
-    static bool TryPeekSpawnLocationFromBunch(void *inBunch, void *conn, uint32_t expectedNetGuid, float *outX, float *outY, float *outZ)
+    static bool TryPeekSpawnBunch(void *inBunch, void *conn, uint32_t expectedNetGuid, uint32_t *outArchGuid, bool *outHasLoc, float *outX, float *outY, float *outZ)
     {
+        *outArchGuid = 0;
+        *outHasLoc = false;
         if (!inBunch) return false;
 
         int64_t savedPos = 0;
@@ -699,11 +1621,13 @@ namespace NetBudget
         bool result = false;
         __try
         {
-            result = PeekSpawnLocInner(inBunch, conn, expectedNetGuid, outX, outY, outZ);
+            result = PeekSpawnBunchInner(inBunch, conn, expectedNetGuid, outArchGuid, outHasLoc, outX, outY, outZ);
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
             result = false;
+            *outArchGuid = 0;
+            *outHasLoc = false;
         }
 
         __try
@@ -719,41 +1643,161 @@ namespace NetBudget
         return result;
     }
 
-    static int32_t FindRetainedByGuid(uint32_t netGuid)
+    static inline bool HasAnyRetained()
+    {
+        return (g_FarCount + g_NearCount) > 0;
+    }
+
+    static int32_t FindFarByGuid(uint32_t netGuid)
     {
         if (netGuid == 0) return -1;
-        for (int32_t i = 0; i < g_RetainedCount; ++i)
+        for (int32_t i = 0; i < g_FarCount; ++i)
         {
-            if (g_Retained[i].NetGuid == netGuid) return i;
+            if (g_FarGuids[i] == netGuid) return i;
         }
         return -1;
     }
 
-    static void RemoveRetainedAt(int32_t idx)
+    static int32_t FindNearByGuid(uint32_t netGuid)
     {
-        if (idx < 0 || idx >= g_RetainedCount) return;
-        const int32_t last = g_RetainedCount - 1;
+        if (netGuid == 0) return -1;
+        for (int32_t i = 0; i < g_NearCount; ++i)
+        {
+            if (g_NearGuids[i] == netGuid) return i;
+        }
+        return -1;
+    }
+
+    static inline bool IsRetainedByGuid(uint32_t netGuid)
+    {
+        return (FindFarByGuid(netGuid) >= 0) || (FindNearByGuid(netGuid) >= 0);
+    }
+
+    static void RemoveFarAt(int32_t idx)
+    {
+        if (idx < 0 || idx >= g_FarCount) return;
+        const int32_t last = g_FarCount - 1;
         if (idx != last)
         {
-            g_Retained[idx] = g_Retained[last];
+            g_FarGuids[idx] = g_FarGuids[last];
+            g_FarEntries[idx] = g_FarEntries[last];
         }
-        --g_RetainedCount;
+        --g_FarCount;
+    }
+
+    static void RemoveNearAt(int32_t idx)
+    {
+        if (idx < 0 || idx >= g_NearCount) return;
+        const int32_t last = g_NearCount - 1;
+        if (idx != last)
+        {
+            g_NearGuids[idx] = g_NearGuids[last];
+            g_NearEntries[idx] = g_NearEntries[last];
+        }
+        --g_NearCount;
+    }
+
+    static int32_t FindOldestFarIndex()
+    {
+        if (g_FarCount <= 0) return -1;
+        int32_t oldestIdx = 0;
+        double oldestSec = g_FarEntries[0].RetainStartSec;
+        for (int32_t i = 1; i < g_FarCount; ++i)
+        {
+            if (g_FarEntries[i].RetainStartSec < oldestSec)
+            {
+                oldestSec = g_FarEntries[i].RetainStartSec;
+                oldestIdx = i;
+            }
+        }
+        return oldestIdx;
+    }
+
+    static int32_t FindOldestNearIndex()
+    {
+        if (g_NearCount <= 0) return -1;
+        int32_t oldestIdx = 0;
+        double oldestSec = g_NearEntries[0].RetainStartSec;
+        for (int32_t i = 1; i < g_NearCount; ++i)
+        {
+            if (g_NearEntries[i].RetainStartSec < oldestSec)
+            {
+                oldestSec = g_NearEntries[i].RetainStartSec;
+                oldestIdx = i;
+            }
+        }
+        return oldestIdx;
+    }
+
+    static void WakeFarEntry(FarRetainedEntry &e)
+    {
+        if (e.HiddenDisabled)
+        {
+            SafeSetActorHidden(e.Actor, false);
+            e.HiddenDisabled = false;
+        }
+        if (e.CollisionDisabled)
+        {
+            SafeSetActorCollision(e.Actor, true);
+            e.CollisionDisabled = false;
+        }
+        if (e.ActorTickDisabled || e.SavedTickCompCount > 0)
+        {
+            SafeRestoreActorAndComponentTicks(e.Actor, e.ActorTickDisabled, e.SavedTickCompIdx, e.SavedTickCompCount);
+            e.ActorTickDisabled = false;
+            e.SavedTickCompCount = 0;
+        }
+        e.TicksProcessed = false;
+    }
+
+    static void WakeNearEntryTicks(NearPinnedEntry &ne)
+    {
+        if (ne.ActorTickDisabled || ne.SavedTickCompCount > 0)
+        {
+            SafeRestoreActorAndComponentTicks(ne.Actor, ne.ActorTickDisabled, ne.SavedTickCompIdx, ne.SavedTickCompCount);
+            ne.ActorTickDisabled = false;
+            ne.SavedTickCompCount = 0;
+        }
+        ne.TicksProcessed = false;
     }
 
     static bool TryReclaimRetainedByGuid(uint32_t netGuid)
     {
-        const int32_t idx = FindRetainedByGuid(netGuid);
-        if (idx < 0) return false;
+        if (netGuid == 0) return false;
+        bool reclaimedAlive = false;
 
-        const RetainedActorEntry e = g_Retained[idx];
-        RemoveRetainedAt(idx);
-        return IsUObjectAlive(e.Actor, e.InternalIndex, e.SerialNumber);
+        const int32_t farIdx = FindFarByGuid(netGuid);
+        if (farIdx >= 0)
+        {
+            FarRetainedEntry e = g_FarEntries[farIdx];
+            RemoveFarAt(farIdx);
+            if (IsUObjectAlive(e.Actor, e.InternalIndex, e.SerialNumber))
+            {
+                WakeFarEntry(e);
+                reclaimedAlive = true;
+            }
+        }
+
+        const int32_t nearIdx = FindNearByGuid(netGuid);
+        if (nearIdx >= 0)
+        {
+            NearPinnedEntry ne = g_NearEntries[nearIdx];
+            RemoveNearAt(nearIdx);
+            if (IsUObjectAlive(ne.Actor, ne.InternalIndex, ne.SerialNumber))
+            {
+                WakeNearEntryTicks(ne);
+                reclaimedAlive = true;
+            }
+        }
+
+        return reclaimedAlive;
     }
 
-    static void DestroyAndRemoveRetainedAt(int32_t idx)
+    static void DestroyAndRemoveFarAt(int32_t idx)
     {
-        const RetainedActorEntry e = g_Retained[idx];
-        RemoveRetainedAt(idx);
+        if (idx < 0 || idx >= g_FarCount) return;
+        const FarRetainedEntry e = g_FarEntries[idx];
+        RemoveFarAt(idx);
 
         if (IsUObjectAlive(e.Actor, e.InternalIndex, e.SerialNumber))
         {
@@ -761,78 +1805,355 @@ namespace NetBudget
         }
     }
 
+    static void DestroyAndRemoveNearAt(int32_t idx)
+    {
+        if (idx < 0 || idx >= g_NearCount) return;
+        const NearPinnedEntry e = g_NearEntries[idx];
+        RemoveNearAt(idx);
+
+        if (IsUObjectAlive(e.Actor, e.InternalIndex, e.SerialNumber))
+        {
+            SafeDestroyActorFromRep(e.Actor);
+        }
+    }
+
+    static void RemoveOrDestroyRetainedOnExplicitClose(uint32_t closingGuid, bool destroyIfAlive)
+    {
+        const int32_t farIdx = FindFarByGuid(closingGuid);
+        if (farIdx >= 0)
+        {
+            if (destroyIfAlive)
+            {
+                DestroyAndRemoveFarAt(farIdx);
+            }
+            else
+            {
+                RemoveFarAt(farIdx);
+            }
+        }
+
+        const int32_t nearIdx = FindNearByGuid(closingGuid);
+        if (nearIdx >= 0)
+        {
+            if (destroyIfAlive)
+            {
+                DestroyAndRemoveNearAt(nearIdx);
+            }
+            else
+            {
+                RemoveNearAt(nearIdx);
+            }
+        }
+    }
+
+    static bool InsertOrUpdateFarBuffer(
+        uint32_t actorGuid,
+        void *actor,
+        int32_t internalIndex,
+        int32_t serialNumber,
+        void *driver,
+        float ax,
+        float ay,
+        float verifyEnterCm,
+        float verifyExitCm,
+        bool fastVerify,
+        bool hadCollision,
+        bool hadVisible,
+        double nowSec)
+    {
+        constexpr int32_t maxFar = (kFarBufferMaxObjects > kFarBufferStorageCap) ? kFarBufferStorageCap : kFarBufferMaxObjects;
+        if constexpr (maxFar <= 0 || kFarBufferHoldSec <= 0.0f)
+        {
+            return false;
+        }
+
+        if constexpr (kFarBufferMaxDistanceM > 0.0f)
+        {
+            if (g_HasCameraPos)
+            {
+                constexpr float maxDistCm = kFarBufferMaxDistanceM * 100.0f;
+                if (Dist2DSq(ax, ay, g_CamX, g_CamY) > maxDistCm * maxDistCm)
+                {
+                    if (g_FrameCleanupDestroyMs < 12.0)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        const int32_t nearIdx = FindNearByGuid(actorGuid);
+        if (nearIdx >= 0)
+        {
+            NearPinnedEntry ne = g_NearEntries[nearIdx];
+            RemoveNearAt(nearIdx);
+            if (IsUObjectAlive(ne.Actor, ne.InternalIndex, ne.SerialNumber))
+            {
+                WakeNearEntryTicks(ne);
+            }
+        }
+
+        int32_t slot = FindFarByGuid(actorGuid);
+        const bool isExistingSlot = (slot >= 0);
+        if (!isExistingSlot)
+        {
+            const float pressure = ComputeContinuousPressure();
+            double syncEvictBudgetMs = static_cast<double>(kCleanupBudgetIdleMs + (kCleanupBudgetMovingMs - kCleanupBudgetIdleMs) * pressure);
+            if (syncEvictBudgetMs < 0.35) syncEvictBudgetMs = 0.35;
+
+            while (g_FarCount >= maxFar)
+            {
+                if (g_FarCount < kFarBufferStorageCap && g_FrameCleanupDestroyMs >= syncEvictBudgetMs)
+                {
+                    break;
+                }
+                const int32_t oldestIdx = FindOldestFarIndex();
+                if (oldestIdx < 0) return false;
+                const double t0 = NowMs();
+                DestroyAndRemoveFarAt(oldestIdx);
+                g_FrameCleanupDestroyMs += (NowMs() - t0);
+            }
+
+            if (g_FarCount >= kFarBufferStorageCap)
+            {
+                return false;
+            }
+            slot = g_FarCount++;
+        }
+
+        g_FarGuids[slot] = actorGuid;
+        FarRetainedEntry &e = g_FarEntries[slot];
+        if (!isExistingSlot)
+        {
+            e.HadCollision = hadCollision;
+            e.CollisionDisabled = false;
+            e.HadVisible = hadVisible;
+            e.HiddenDisabled = false;
+            e.ActorTickDisabled = false;
+            e.TicksProcessed = false;
+            e.SavedTickCompCount = 0;
+        }
+        else
+        {
+            if (hadCollision) e.HadCollision = true;
+            if (hadVisible) e.HadVisible = true;
+        }
+
+        e.NetGuid = actorGuid;
+        e.Actor = actor;
+        e.InternalIndex = internalIndex;
+        e.SerialNumber = serialNumber;
+        e.Driver = driver;
+        e.PosX = ax;
+        e.PosY = ay;
+        e.VerifyEnterCm = verifyEnterCm;
+        e.VerifyExitCm = verifyExitCm;
+        e.FastVerify = fastVerify;
+        e.RetainStartSec = nowSec;
+        e.UnverifiedSinceSec = -1.0;
+
+        if (e.HadCollision && !e.CollisionDisabled && g_FrameCollisionToggleMs < 2.0)
+        {
+            const double tc0 = NowMs();
+            e.CollisionDisabled = SafeSetActorCollision(actor, false);
+            g_FrameCollisionToggleMs += (NowMs() - tc0);
+        }
+
+        if constexpr (kFarBufferSleepMode)
+        {
+            if (!e.TicksProcessed && g_FrameCollisionToggleMs < 2.5)
+            {
+                const double tt0 = NowMs();
+                SafeSleepActorAndComponentTicks(actor, &e.ActorTickDisabled, e.SavedTickCompIdx, &e.SavedTickCompCount);
+                e.TicksProcessed = true;
+                g_FrameCollisionToggleMs += (NowMs() - tt0);
+            }
+
+            if (e.HadVisible && !e.HiddenDisabled && g_HasCameraPos && g_FrameSleepHideCount < kMaxSleepHidePerFrame)
+            {
+                float dist2DM = 0.0f;
+                const float visRadiusM = EvalOffscreenSleepRadiusM(ax, ay, &dist2DM);
+                if (dist2DM > (visRadiusM + kSleepHideHysteresisM))
+                {
+                    if (SafeSetActorHidden(actor, true))
+                    {
+                        e.HiddenDisabled = true;
+                        ++g_FrameSleepHideCount;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
     static void TickRetainedCacheCleanup(void *netDriver)
     {
-        if (g_RetainedCount <= 0) return;
+        if (!HasAnyRetained()) return;
 
-        void *serverConn = nullptr;
-        SafeReadPtr(netDriver, kOff_Driver_ServerConnection, &serverConn);
-
-        float playerX = 0.0f, playerY = 0.0f, playerZ = 0.0f;
-        const bool hasPlayer = SafeGetLocalPlayerPos(serverConn, &playerX, &playerY, &playerZ);
-
-        const float unpinRadiusCm = (kRetainAroundPlayerRadiusM + kRetainUnpinHysteresisM) * 100.0f;
-        const float unpinRadiusSq = unpinRadiusCm * unpinRadiusCm;
-        const float verifyEnterSq = kVerifyEnterCm * kVerifyEnterCm;
-        const float verifyExitSq = kVerifyExitCm * kVerifyExitCm;
-        const float farReleaseSq = kFarReleaseCm * kFarReleaseCm;
-        const float camBackAtPlayerSq = kCameraBackAtPlayerCm * kCameraBackAtPlayerCm;
-
-        const int32_t profile = g_ActiveProfile.load(std::memory_order_relaxed);
-        const bool cameraBackAtPlayer =
-            (profile == 0) && hasPlayer && g_HasCameraPos &&
-            (Dist2DSq(g_CamX, g_CamY, playerX, playerY) <= camBackAtPlayerSq);
-
-        // Keep destroy budget tiny during FastPan/Aircraft (0.8ms) so cleanup never spikes panning;
-        // once camera resets back to player, smoothly drain distant binocular structures at 1.8ms/frame (~1.5-2s).
-        const double maxCleanupMs = (profile == 0) ? 1.8 : 0.8;
+        const bool hasPlayer = g_HasPlayerPos;
+        const float playerX = g_PlayerX;
+        const float playerY = g_PlayerY;
 
         const double nowSec = NowSec();
+        const float pressure = ComputeContinuousPressure();
+        constexpr int32_t maxFar = (kFarBufferMaxObjects > kFarBufferStorageCap) ? kFarBufferStorageCap : kFarBufferMaxObjects;
+
+        for (int32_t i = g_FarCount - 1; i >= 0; --i)
+        {
+            const FarRetainedEntry &e = g_FarEntries[i];
+            if (e.Driver != netDriver || !IsUObjectAlive(e.Actor, e.InternalIndex, e.SerialNumber))
+            {
+                RemoveFarAt(i);
+            }
+        }
+        for (int32_t i = g_NearCount - 1; i >= 0; --i)
+        {
+            const NearPinnedEntry &e = g_NearEntries[i];
+            if (e.Driver != netDriver || !IsUObjectAlive(e.Actor, e.InternalIndex, e.SerialNumber))
+            {
+                RemoveNearAt(i);
+            }
+        }
+
+        if (!HasAnyRetained()) return;
+
+        if constexpr (kFarBufferMaxDistanceM > 0.0f)
+        {
+            if (g_FarCount > 0 && g_HasCameraPos)
+            {
+                constexpr float maxFarDistCm = kFarBufferMaxDistanceM * 100.0f;
+                constexpr float maxFarDistSq = maxFarDistCm * maxFarDistCm;
+                const double distUnloadStartMs = NowMs();
+
+                int32_t i = 0;
+                while (i < g_FarCount)
+                {
+                    const FarRetainedEntry &e = g_FarEntries[i];
+                    if (Dist2DSq(e.PosX, e.PosY, g_CamX, g_CamY) > maxFarDistSq)
+                    {
+                        DestroyAndRemoveFarAt(i);
+                        if ((g_FrameCleanupDestroyMs + (NowMs() - distUnloadStartMs)) >= 12.0)
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    ++i;
+                }
+                g_FrameCleanupDestroyMs += (NowMs() - distUnloadStartMs);
+                if (!HasAnyRetained()) return;
+            }
+        }
+
+        for (int32_t i = 0; i < g_FarCount; ++i)
+        {
+            FarRetainedEntry &e = g_FarEntries[i];
+
+            if (e.HadCollision && !e.CollisionDisabled && g_FrameCollisionToggleMs < 1.5)
+            {
+                const double tc0 = NowMs();
+                e.CollisionDisabled = SafeSetActorCollision(e.Actor, false);
+                g_FrameCollisionToggleMs += (NowMs() - tc0);
+            }
+
+            if constexpr (kFarBufferSleepMode)
+            {
+                if (!e.TicksProcessed && g_FrameCollisionToggleMs < 2.0)
+                {
+                    const double tt0 = NowMs();
+                    SafeSleepActorAndComponentTicks(e.Actor, &e.ActorTickDisabled, e.SavedTickCompIdx, &e.SavedTickCompCount);
+                    e.TicksProcessed = true;
+                    g_FrameCollisionToggleMs += (NowMs() - tt0);
+                }
+
+                if (g_HasCameraPos)
+                {
+                    float dist2DM = 0.0f;
+                    const float visRadiusM = EvalOffscreenSleepRadiusM(e.PosX, e.PosY, &dist2DM);
+
+                    if (e.HiddenDisabled && dist2DM <= visRadiusM)
+                    {
+                        if (g_FramePreWakeCount < kMaxPreWakePerFrame)
+                        {
+                            SafeSetActorHidden(e.Actor, false);
+                            e.HiddenDisabled = false;
+                            ++g_FramePreWakeCount;
+                        }
+                    }
+                    else if (!e.HiddenDisabled && e.HadVisible && dist2DM > (visRadiusM + kSleepHideHysteresisM))
+                    {
+                        if (g_FrameSleepHideCount < kMaxSleepHidePerFrame)
+                        {
+                            if (SafeSetActorHidden(e.Actor, true))
+                            {
+                                e.HiddenDisabled = true;
+                                ++g_FrameSleepHideCount;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if constexpr (kFarBufferSleepMode)
+        {
+            for (int32_t ni = 0; ni < g_NearCount; ++ni)
+            {
+                NearPinnedEntry &ne = g_NearEntries[ni];
+                if (!ne.TicksProcessed && g_FrameCollisionToggleMs < 2.2)
+                {
+                    const double tt0 = NowMs();
+                    SafeSleepActorAndComponentTicks(ne.Actor, &ne.ActorTickDisabled, ne.SavedTickCompIdx, &ne.SavedTickCompCount);
+                    ne.TicksProcessed = true;
+                    g_FrameCollisionToggleMs += (NowMs() - tt0);
+                }
+            }
+        }
+
+        double maxCleanupMs = static_cast<double>(kCleanupBudgetIdleMs + (kCleanupBudgetMovingMs - kCleanupBudgetIdleMs) * pressure);
+        if (g_FarCount > maxFar && g_CamSpeed2DMps < 15.0f && maxCleanupMs < static_cast<double>(kCleanupBudgetIdleMs))
+        {
+            maxCleanupMs = static_cast<double>(kCleanupBudgetIdleMs);
+        }
+        if (maxCleanupMs < 0.15) maxCleanupMs = 0.15;
+
         const double cleanupStartMs = NowMs();
         int destroyedThisFrame = 0;
 
-        for (int32_t i = g_RetainedCount - 1; i >= 0; --i)
+        while (g_FarCount > maxFar)
         {
-            RetainedActorEntry &e = g_Retained[i];
-
-            if (e.Driver != netDriver)
+            if (destroyedThisFrame >= 1 && (NowMs() - cleanupStartMs) >= maxCleanupMs)
             {
-                RemoveRetainedAt(i);
-                continue;
+                break;
             }
+            const int32_t oldestIdx = FindOldestFarIndex();
+            if (oldestIdx < 0) break;
+            DestroyAndRemoveFarAt(oldestIdx);
+            ++destroyedThisFrame;
+        }
 
-            if (!IsUObjectAlive(e.Actor, e.InternalIndex, e.SerialNumber))
-            {
-                RemoveRetainedAt(i);
-                continue;
-            }
+        constexpr double farHoldSec = static_cast<double>(kFarBufferHoldSec);
+        int32_t i = 0;
+        while (i < g_FarCount)
+        {
+            FarRetainedEntry &e = g_FarEntries[i];
+            bool shouldDestroy = ((nowSec - e.RetainStartSec) >= farHoldSec);
 
-            if (e.PinnedNearPlayer)
-            {
-                if (!hasPlayer)
-                {
-                    if ((nowSec - e.RetainStartSec) > 3.0)
-                    {
-                        e.PinnedNearPlayer = false;
-                    }
-                }
-                else if (Dist2DSq(e.PosX, e.PosY, playerX, playerY) > unpinRadiusSq)
-                {
-                    e.PinnedNearPlayer = false;
-                }
-            }
-
-            bool shouldDestroy = false;
-            if (g_HasCameraPos)
+            if (!shouldDestroy && g_HasCameraPos)
             {
                 const float camDistSq = Dist2DSq(e.PosX, e.PosY, g_CamX, g_CamY);
+                const float verifyEnterSq = e.VerifyEnterCm * e.VerifyEnterCm;
+                const float verifyExitSq = e.VerifyExitCm * e.VerifyExitCm;
+                const double verifyTimeoutSec = e.FastVerify ? kFarVerifyVolatileSec : kFarVerifyStructureSec;
+
                 if (camDistSq <= verifyEnterSq)
                 {
                     if (e.UnverifiedSinceSec < 0.0)
                     {
                         e.UnverifiedSinceSec = nowSec;
                     }
-                    else if ((nowSec - e.UnverifiedSinceSec) >= kRetainVerifyReturnSec)
+                    else if ((nowSec - e.UnverifiedSinceSec) >= verifyTimeoutSec)
                     {
                         shouldDestroy = true;
                     }
@@ -841,34 +2162,6 @@ namespace NetBudget
                 {
                     e.UnverifiedSinceSec = -1.0;
                 }
-
-                // Fast-release distant binocular structures ONLY after the camera returns to the player character
-                // (while actively panning binoculars Left<->Right, keep them cached for full kRetainRecentViewSec!).
-                if (!e.PinnedNearPlayer)
-                {
-                    if (cameraBackAtPlayer && camDistSq > farReleaseSq)
-                    {
-                        if (e.FarSinceSec < 0.0)
-                        {
-                            e.FarSinceSec = nowSec;
-                        }
-                        else if ((nowSec - e.FarSinceSec) >= kRetainFarReleaseSec)
-                        {
-                            shouldDestroy = true;
-                        }
-                    }
-                    else
-                    {
-                        e.FarSinceSec = -1.0;
-                    }
-                }
-            }
-
-            const double ageSec = nowSec - e.RetainStartSec;
-            const double ttl = e.PinnedNearPlayer ? kRetainPlayerMaxSec : kRetainRecentViewSec;
-            if (ageSec >= ttl)
-            {
-                shouldDestroy = true;
             }
 
             if (shouldDestroy)
@@ -877,10 +2170,108 @@ namespace NetBudget
                 {
                     break;
                 }
-                DestroyAndRemoveRetainedAt(i);
+                DestroyAndRemoveFarAt(i);
                 ++destroyedThisFrame;
+                continue;
             }
+            ++i;
         }
+
+        int32_t ni = 0;
+        while (ni < g_NearCount)
+        {
+            NearPinnedEntry &ne = g_NearEntries[ni];
+
+            bool unpinned = ne.PendingUnpinDestroy;
+            if (!unpinned)
+            {
+                if (!hasPlayer || g_PlayerSpeed2DMps >= 22.0f)
+                {
+                    if ((nowSec - ne.RetainStartSec) > 2.5)
+                    {
+                        unpinned = true;
+                    }
+                }
+                else
+                {
+                    const float unpinSq = ne.UnpinRadiusCm * ne.UnpinRadiusCm;
+                    if (Dist2DSq(ne.PosX, ne.PosY, playerX, playerY) > unpinSq)
+                    {
+                        unpinned = true;
+                    }
+                }
+            }
+
+            if (unpinned && !ne.PendingUnpinDestroy && !ne.IsVehicle)
+            {
+                NearPinnedEntry copy = ne;
+                RemoveNearAt(ni);
+                WakeNearEntryTicks(copy);
+                if (!InsertOrUpdateFarBuffer(
+                        copy.NetGuid,
+                        copy.Actor,
+                        copy.InternalIndex,
+                        copy.SerialNumber,
+                        copy.Driver,
+                        copy.PosX,
+                        copy.PosY,
+                        copy.VerifyEnterCm,
+                        copy.VerifyExitCm,
+                        copy.FastVerify,
+                        copy.HadCollision,
+                        copy.HadVisible,
+                        nowSec))
+                {
+                    if (IsUObjectAlive(copy.Actor, copy.InternalIndex, copy.SerialNumber))
+                    {
+                        SafeDestroyActorFromRep(copy.Actor);
+                        ++destroyedThisFrame;
+                    }
+                }
+                continue;
+            }
+
+            bool shouldDestroy = unpinned || ((nowSec - ne.RetainStartSec) >= kRetainPlayerMaxSec);
+            if (!shouldDestroy && g_HasCameraPos)
+            {
+                const float camDistSq = Dist2DSq(ne.PosX, ne.PosY, g_CamX, g_CamY);
+                const float verifyEnterSq = ne.VerifyEnterCm * ne.VerifyEnterCm;
+                const float verifyExitSq = ne.VerifyExitCm * ne.VerifyExitCm;
+                const double verifyTimeoutSec = ne.FastVerify ? kNearVerifyVolatileSec : kNearVerifyStructureSec;
+
+                if (camDistSq <= verifyEnterSq)
+                {
+                    if (ne.UnverifiedSinceSec < 0.0)
+                    {
+                        ne.UnverifiedSinceSec = nowSec;
+                    }
+                    else if ((nowSec - ne.UnverifiedSinceSec) >= verifyTimeoutSec)
+                    {
+                        shouldDestroy = true;
+                    }
+                }
+                else if (camDistSq >= verifyExitSq)
+                {
+                    ne.UnverifiedSinceSec = -1.0;
+                }
+            }
+
+            if (shouldDestroy)
+            {
+                if (destroyedThisFrame >= 1 && (NowMs() - cleanupStartMs) >= maxCleanupMs)
+                {
+                    ne.PendingUnpinDestroy = true;
+                    ++ni;
+                    continue;
+                }
+                DestroyAndRemoveNearAt(ni);
+                ++destroyedThisFrame;
+                continue;
+            }
+            ++ni;
+        }
+
+        g_FrameCleanupDestroyMs += (NowMs() - cleanupStartMs);
     }
 
     static bool KeepProcessingMapContains(const void *conn, uint32_t actorNetGuid)
@@ -927,43 +2318,8 @@ namespace NetBudget
         }
     }
 
-    static bool __fastcall Hook_ShouldQueueBunchesForActorGUID(void *netDriver, uint32_t actorNetGuid)
+    static bool CallOrigShouldQueue(void *netDriver, uint32_t actorNetGuid)
     {
-        if (g_ForceQueueLatch)
-        {
-            g_ForceQueueLatch = false;
-
-            if (g_RetainedCount > 0 && TryReclaimRetainedByGuid(actorNetGuid))
-            {
-                g_BypassedDeferInDispatch = true;
-                return false;
-            }
-
-            // Static level-placed actors (odd NetGUID) don't call SpawnActor: never defer.
-            if ((actorNetGuid & 1u) != 0u)
-            {
-                g_BypassedDeferInDispatch = true;
-                return false;
-            }
-
-            // Peek exact spawn coordinates from the FInBunch bitstream:
-            // Any object within 50m of the local character (always) or camera (when settled) loads in 1 frame.
-            const int32_t profile = g_ActiveProfile.load(std::memory_order_relaxed);
-            float sx = 0.0f, sy = 0.0f, sz = 0.0f;
-            if (TryPeekSpawnLocationFromBunch(g_LatchBunch, g_LatchConn, actorNetGuid, &sx, &sy, &sz))
-            {
-                if (IsWithinInstantRadius(sx, sy, profile))
-                {
-                    g_BypassedDeferInDispatch = true;
-                    g_InstantNearBypassed = true;
-                    return false;
-                }
-                CacheQueuedPos(actorNetGuid, sx, sy);
-            }
-
-            return true;
-        }
-
         void *vtbl = nullptr;
         if (SafeReadPtr(netDriver, 0, &vtbl) && vtbl)
         {
@@ -976,6 +2332,95 @@ namespace NetBudget
             }
         }
         return false;
+    }
+
+    static bool __fastcall Hook_ShouldQueueBunchesForActorGUID(void *netDriver, uint32_t actorNetGuid)
+    {
+        const bool onGameThread = (g_GameThreadId == 0 || GetCurrentThreadId() == g_GameThreadId);
+        if (onGameThread &&
+            !g_ShuttingDown.load(std::memory_order_acquire) &&
+            HasAnyRetained() &&
+            TryReclaimRetainedByGuid(actorNetGuid))
+        {
+            g_ReclaimedRetainedInDispatch = true;
+            if (g_ForceQueueLatchMode != 0)
+            {
+                g_ForceQueueLatchMode = 0;
+                if (CallOrigShouldQueue(netDriver, actorNetGuid)) return true;
+                g_BypassedDeferInDispatch = true;
+                return false;
+            }
+            return CallOrigShouldQueue(netDriver, actorNetGuid);
+        }
+
+        if (g_ForceQueueLatchMode != 0)
+        {
+            const uint8_t latchMode = g_ForceQueueLatchMode;
+            g_ForceQueueLatchMode = 0;
+
+            if ((actorNetGuid & 1u) != 0u)
+            {
+                if (CallOrigShouldQueue(netDriver, actorNetGuid)) return true;
+                g_BypassedDeferInDispatch = true;
+                return false;
+            }
+
+            uint32_t archGuid = 0;
+            bool hasLoc = false;
+            float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+
+            if (TryPeekSpawnBunch(g_LatchBunch, g_LatchConn, actorNetGuid, &archGuid, &hasLoc, &sx, &sy, &sz))
+            {
+                const ActorKind kind = LookupArchetypeKind(g_LatchDriver ? g_LatchDriver : netDriver, archGuid);
+                const bool isCombatUnit = IsImmediateCombatOrGameplayKind(kind);
+
+                if (isCombatUnit)
+                {
+                    if (CallOrigShouldQueue(netDriver, actorNetGuid))
+                    {
+                        if (hasLoc) CacheQueuedPos(actorNetGuid, sx, sy, true);
+                        return true;
+                    }
+                    g_BypassedDeferInDispatch = true;
+                    g_InstantNearBypassed = true;
+                    return false;
+                }
+
+                const uint8_t ring = hasLoc ? ComputeDistanceRing(sx, sy) : 3u;
+
+                const bool allowImmediate =
+                    (ring == 0u) ||
+                    (latchMode == 1u && (ring == 1u || (ring == 2u && g_PrevFrameRing1Deferred == 0 && g_FrameRing1Deferred == 0)));
+
+                if (allowImmediate)
+                {
+                    if (CallOrigShouldQueue(netDriver, actorNetGuid))
+                    {
+                        if (hasLoc)
+                        {
+                            CacheQueuedPos(actorNetGuid, sx, sy, false);
+                            if (ring == 1u) ++g_PrevFrameRing1Deferred;
+                            else if (ring == 2u) ++g_PrevFrameRing2Deferred;
+                        }
+                        return true;
+                    }
+                    g_BypassedDeferInDispatch = true;
+                    g_InstantNearBypassed = true;
+                    return false;
+                }
+
+                if (hasLoc)
+                {
+                    CacheQueuedPos(actorNetGuid, sx, sy, false);
+                    if (ring == 1u) ++g_PrevFrameRing1Deferred;
+                    else if (ring == 2u) ++g_PrevFrameRing2Deferred;
+                }
+            }
+
+            return true;
+        }
+
+        return CallOrigShouldQueue(netDriver, actorNetGuid);
     }
 
     static bool EnsureDriverVtableHooked(void *netDriver)
@@ -1024,16 +2469,24 @@ namespace NetBudget
 
     static void ResetFrameBudgetsNow(double now)
     {
-        g_LastFrameTotalNetMs = g_FrameNetSpawnMs + g_FrameModRebuildMs;
+        g_LastFrameTotalNetMs = g_FrameNetSpawnMs + g_FrameModRebuildMs + g_FrameCleanupDestroyMs + g_FrameCollisionToggleMs;
         g_LastFrameResetMs = now;
         g_PrevFrameHadBacklog = (g_FrameQueueDeferredCount > 0);
         g_PrevFrameHadMapBacklog = (g_FrameMapDeferredCount > 0);
+        g_PrevFrameRing1Deferred = g_FrameRing1Deferred;
+        g_PrevFrameRing2Deferred = g_FrameRing2Deferred;
 
         g_FrameNetSpawnMs = 0.0;
         g_FrameNetSpawnCount = 0;
         g_FrameMapSpawnCount = 0;
         g_FrameQueueDeferredCount = 0;
         g_FrameMapDeferredCount = 0;
+        g_FrameRing1Deferred = 0;
+        g_FrameRing2Deferred = 0;
+        g_FrameCleanupDestroyMs = 0.0;
+        g_FrameCollisionToggleMs = 0.0;
+        g_FrameSleepHideCount = 0;
+        g_FramePreWakeCount = 0;
 
         g_FrameModRebuildMs = 0.0;
         g_FrameModRebuildCount = 0;
@@ -1045,9 +2498,30 @@ namespace NetBudget
         if (netDriver != g_LastDriverPtr)
         {
             g_LastDriverPtr = netDriver;
+            g_NearCount = 0;
+            g_FarCount = 0;
+            memset(g_ClassKindCache, 0, sizeof(g_ClassKindCache));
+            memset(g_QueuedPosCache, 0, sizeof(g_QueuedPosCache));
+            g_ClassActor = nullptr;
+            g_ClassPawn = nullptr;
+            g_ClassStructure = nullptr;
+            g_ClassBuildSite = nullptr;
+            g_ClassBuildGhost = nullptr;
+            g_ClassSimCharacter = nullptr;
+            g_ClassSimVehicle = nullptr;
+            g_ClassAirVehicle = nullptr;
+            g_ClassPlayerImposter = nullptr;
+            g_RawHeightScale = 1.0f;
+            g_BufferedHeightScale = 1.0f;
+            g_DownscalePeakScale = 1.0f;
+            g_DownscaleHoldUntilSec = -100.0;
+            g_LastFrustumUpdateSec = 0.0;
             g_FrameQueueDeferredCount = 0;
             g_FrameMapDeferredCount = 0;
+            g_FrameRing1Deferred = 0;
+            g_FrameRing2Deferred = 0;
             ResetFrameBudgetsNow(now);
+            g_TickDispatchStartMs = now;
             return;
         }
 
@@ -1057,6 +2531,7 @@ namespace NetBudget
         }
 
         ResetFrameBudgetsNow(now);
+        g_TickDispatchStartMs = now;
     }
 
     static void __fastcall Hook_TickDispatch(void *netDriver, float deltaTime)
@@ -1067,22 +2542,8 @@ namespace NetBudget
         }
         if (!g_ShuttingDown.load(std::memory_order_acquire) && GetCurrentThreadId() == g_GameThreadId)
         {
-            void *serverConn = nullptr;
-            if (SafeReadPtr(netDriver, kOff_Driver_ServerConnection, &serverConn) && serverConn)
-            {
-                float px = 0.0f, py = 0.0f, pz = 0.0f;
-                if (SafeGetLocalPlayerPos(serverConn, &px, &py, &pz))
-                {
-                    g_PlayerX = px;
-                    g_PlayerY = py;
-                    g_HasPlayerPos = true;
-                }
-                else
-                {
-                    g_HasPlayerPos = false;
-                }
-            }
             ResetFrameBudgetsIfNeeded(netDriver);
+            UpdateDynamicFrustumAndPlayer(netDriver);
             TickRetainedCacheCleanup(netDriver);
             EnsureDriverVtableHooked(netDriver);
         }
@@ -1091,8 +2552,8 @@ namespace NetBudget
 
     static void __fastcall Hook_ReceivedBunch(void *actorChannel, void *inBunch)
     {
-        if (g_ShuttingDown.load(std::memory_order_acquire) ||
-            (g_GameThreadId != 0 && GetCurrentThreadId() != g_GameThreadId))
+        const bool onGameThread = (g_GameThreadId == 0 || GetCurrentThreadId() == g_GameThreadId);
+        if (g_ShuttingDown.load(std::memory_order_acquire) || !onGameThread)
         {
             Orig_ReceivedBunch(actorChannel, inBunch);
             return;
@@ -1112,7 +2573,6 @@ namespace NetBudget
         }
 
         const bool isNonDormantClose = ((bunchFlags & 2u) != 0) && (bunchCloseReason != kCloseReason_Dormancy);
-
         const bool isNewActorOpen = (actorBefore == nullptr) && ((bunchFlags & 1u) != 0) && !isNonDormantClose && (queuedBefore == 0);
         if (!isNewActorOpen)
         {
@@ -1127,35 +2587,51 @@ namespace NetBudget
             SafeReadPtr(conn, kOff_Conn_Driver, &driver);
         }
 
-        const int32_t profile = g_ActiveProfile.load(std::memory_order_relaxed);
-        const double budgetMs = GetActorSpawnBudgetMs(profile);
+        const double budgetMs = GetActorSpawnBudgetMs();
         const double dispatchBudgetMs = g_PrevFrameHadBacklog ? (budgetMs * 0.40) : budgetMs;
 
-        const bool shouldDefer =
-            (g_FrameNetSpawnCount >= 1 && g_FrameNetSpawnMs >= dispatchBudgetMs) &&
-            EnsureDriverVtableHooked(driver);
+        uint8_t latchMode = 0;
+        if (g_FrameNetSpawnCount >= 1 && EnsureDriverVtableHooked(driver))
+        {
+            if (g_FrameNetSpawnMs >= dispatchBudgetMs)
+            {
+                latchMode = 2u;
+            }
+            else if (g_FrameNetSpawnMs >= dispatchBudgetMs * 0.35 || g_PrevFrameRing1Deferred > 0)
+            {
+                latchMode = 1u;
+            }
+        }
 
-        if (shouldDefer)
+        g_ReclaimedRetainedInDispatch = false;
+
+        if (latchMode != 0u)
         {
             g_BypassedDeferInDispatch = false;
             g_InstantNearBypassed = false;
             g_LatchBunch = inBunch;
             g_LatchConn = conn;
-            g_ForceQueueLatch = true;
+            g_LatchDriver = driver;
+            g_ForceQueueLatchMode = latchMode;
             const double t0 = NowMs();
             Orig_ReceivedBunch(actorChannel, inBunch);
             const double elapsedMs = NowMs() - t0;
-            g_ForceQueueLatch = false;
+            g_ForceQueueLatchMode = 0;
             g_LatchBunch = nullptr;
             g_LatchConn = nullptr;
+            g_LatchDriver = nullptr;
 
+            if (g_ReclaimedRetainedInDispatch)
+            {
+                g_ReclaimedRetainedInDispatch = false;
+                return;
+            }
             if (!g_BypassedDeferInDispatch)
             {
                 ++g_FrameQueueDeferredCount;
             }
             else if (g_InstantNearBypassed)
             {
-                // Charge instant nearby spawns to frame time so distant >50m spawns wait cleanly for next frame.
                 g_FrameNetSpawnMs += elapsedMs;
                 ++g_FrameNetSpawnCount;
             }
@@ -1166,7 +2642,13 @@ namespace NetBudget
         Orig_ReceivedBunch(actorChannel, inBunch);
         const double elapsedMs = NowMs() - t0;
 
-        if (g_RetainedCount > 0)
+        if (g_ReclaimedRetainedInDispatch)
+        {
+            g_ReclaimedRetainedInDispatch = false;
+            return;
+        }
+
+        if (HasAnyRetained())
         {
             uint32_t guidAfter = 0;
             if (SafeReadU32(actorChannel, kOff_Chan_ActorNetGuid, &guidAfter) &&
@@ -1202,17 +2684,19 @@ namespace NetBudget
         uint32_t guid = 0;
         SafeReadU32(actorChannel, kOff_Chan_ActorNetGuid, &guid);
 
-        if (g_RetainedCount > 0 && guid != 0 && FindRetainedByGuid(guid) >= 0)
+        if (HasAnyRetained() && guid != 0 && IsRetainedByGuid(guid))
         {
             TryReclaimRetainedByGuid(guid);
             EraseQueuedPos(guid);
             return Orig_ProcessQueuedBunches(actorChannel);
         }
 
-        // Force instant 1-frame loading if this queued object is now within 50m (player always, camera when settled).
-        const int32_t profile = g_ActiveProfile.load(std::memory_order_relaxed);
         float qx = 0.0f, qy = 0.0f;
-        if (guid != 0 && LookupQueuedPos(guid, &qx, &qy) && IsWithinInstantRadius(qx, qy, profile))
+        bool highPriority = false;
+        const bool hasQueuedPos = (guid != 0) && LookupQueuedPos(guid, &qx, &qy, &highPriority);
+        const uint8_t ring = hasQueuedPos ? ComputeDistanceRing(qx, qy) : 3u;
+
+        if (highPriority || (hasQueuedPos && ring == 0u))
         {
             EraseQueuedPos(guid);
             const double t0 = NowMs();
@@ -1226,13 +2710,22 @@ namespace NetBudget
         SafeReadI32(actorChannel, kOff_Chan_ChIndex, &chIndex);
         const bool isKeepMapChannel = (chIndex < 0);
 
-        const double budgetMs = GetActorSpawnBudgetMs(profile);
+        const double budgetMs = GetActorSpawnBudgetMs();
         const bool isUrgent = (queuedBefore >= 16);
+
+        const uint8_t activeTopRing =
+            (g_PrevFrameRing1Deferred > 0 || g_FrameRing1Deferred > 0)
+                ? 1u
+                : ((g_PrevFrameRing2Deferred > 0 || g_FrameRing2Deferred > 0) ? 2u : 3u);
 
         bool shouldDefer = false;
         if (!isUrgent)
         {
-            if (isKeepMapChannel)
+            if (ring > activeTopRing)
+            {
+                shouldDefer = true;
+            }
+            else if (isKeepMapChannel)
             {
                 const bool withinTotalBudget = (g_FrameNetSpawnMs < budgetMs);
                 const bool needGuaranteedProgress = (g_FrameMapSpawnCount < 1);
@@ -1259,6 +2752,8 @@ namespace NetBudget
             {
                 ++g_FrameMapDeferredCount;
             }
+            if (ring == 1u) ++g_FrameRing1Deferred;
+            else if (ring == 2u) ++g_FrameRing2Deferred;
             return false;
         }
 
@@ -1270,7 +2765,12 @@ namespace NetBudget
         SafeReadI32(actorChannel, kOff_Chan_QueuedNum, &queuedAfter);
         if (queuedAfter < queuedBefore)
         {
-            if (queuedAfter == 0 && guid != 0) EraseQueuedPos(guid);
+            if (queuedAfter == 0)
+            {
+                if (guid != 0) EraseQueuedPos(guid);
+                if (ring == 1u && g_PrevFrameRing1Deferred > 0) --g_PrevFrameRing1Deferred;
+                else if (ring == 2u && g_PrevFrameRing2Deferred > 0) --g_PrevFrameRing2Deferred;
+            }
             g_FrameNetSpawnMs += elapsedMs;
             ++g_FrameNetSpawnCount;
             if (isKeepMapChannel)
@@ -1282,13 +2782,36 @@ namespace NetBudget
         return res;
     }
 
-    static bool TryRetainStructureOnRelevancyClose(void *actorChannel, void *actor, void *conn, void *driver, uint32_t actorGuid)
+    static bool TryRetainActorOnRelevancyClose(void *actorChannel, void *actor, void *driver, uint32_t actorGuid)
     {
         if (!Engine_ActorDestroy || !g_GUObjectChunksPtr || !g_GUObjectNumElementsPtr || !g_FNamePoolBase)
         {
             return false;
         }
-        if (!actor || actorGuid == 0 || !IsRetainableStructure(actor))
+        if (!actor || actorGuid == 0)
+        {
+            return false;
+        }
+
+        uint8_t f58 = 0, f5c = 0;
+        if (!SafeReadU8(actor, kOff_Actor_Flags58, &f58) || !SafeReadU8(actor, kOff_Actor_Flags5C, &f5c))
+        {
+            return false;
+        }
+        if ((f58 & 0x52u) != 0 || (f5c & 0x08u) != 0)
+        {
+            return false;
+        }
+
+        const ActorKind kind = ClassifyObjectOrArchetype(actor);
+        if (kind != ActorKind::Structure &&
+            kind != ActorKind::BuildSite &&
+            kind != ActorKind::StaticWorldProp &&
+            kind != ActorKind::GroundVehicle)
+        {
+            return false;
+        }
+        if (kind == ActorKind::GroundVehicle && !IsParkedGroundVehicle(actor))
         {
             return false;
         }
@@ -1305,74 +2828,123 @@ namespace NetBudget
         float ax = 0.0f, ay = 0.0f, az = 0.0f;
         if (!SafeReadActorWorldPos(actor, &ax, &ay, &az)) return false;
 
-        float px = 0.0f, py = 0.0f, pz = 0.0f;
-        const bool hasPlayer = SafeGetLocalPlayerPos(conn, &px, &py, &pz);
-        const float retainRadCm = kRetainAroundPlayerRadiusM * 100.0f;
-        const bool nearPlayer = hasPlayer && (Dist2DSq(ax, ay, px, py) <= retainRadCm * retainRadCm);
+        float closeCamDistCm = 0.0f;
+        if (g_HasCameraPos)
+        {
+            closeCamDistCm = sqrtf(Dist2DSq(ax, ay, g_CamX, g_CamY));
+        }
 
-        // If camera is already back at the player character, skip caching newly-closing distant structures.
-        const bool cameraBackAtPlayer =
-            (g_ActiveProfile.load(std::memory_order_relaxed) == 0) && hasPlayer && g_HasCameraPos &&
-            (Dist2DSq(g_CamX, g_CamY, px, py) <= kCameraBackAtPlayerCm * kCameraBackAtPlayerCm);
-        if (!nearPlayer && cameraBackAtPlayer && g_HasCameraPos &&
-            Dist2DSq(ax, ay, g_CamX, g_CamY) > kFarReleaseCm * kFarReleaseCm)
+        float verifyEnterCm = 4200.0f, verifyExitCm = 5000.0f, pinRadiusCm = 6000.0f, unpinRadiusCm = 7500.0f;
+        if (!ReadActorVerifyRadii(actor, kCharPinRadiusM, closeCamDistCm, &verifyEnterCm, &verifyExitCm, &pinRadiusCm, &unpinRadiusCm))
         {
             return false;
         }
 
+        const bool hasPlayer = g_HasPlayerPos;
+        const bool nearPlayer =
+            hasPlayer &&
+            (pinRadiusCm > 0.0f) &&
+            (g_PlayerSpeed2DMps < 22.0f) &&
+            (Dist2DSq(ax, ay, g_PlayerX, g_PlayerY) <= pinRadiusCm * pinRadiusCm);
+
+        const bool hadCollision = ((f5c & 0x04u) != 0);
+        const bool hadVisible = ((f58 & 0x01u) == 0);
+        const bool fastVerify = (kind != ActorKind::Structure);
         const double nowSec = NowSec();
-        int32_t slot = FindRetainedByGuid(actorGuid);
-        if (slot < 0)
+
+        if (nearPlayer)
         {
-            int32_t nonPlayerCount = 0;
-            int32_t oldestNonPlayerIdx = -1;
-            double oldestNonPlayerTime = 1.0e30;
-            for (int32_t i = 0; i < g_RetainedCount; ++i)
+            const int32_t farIdx = FindFarByGuid(actorGuid);
+            if (farIdx >= 0)
             {
-                if (!g_Retained[i].PinnedNearPlayer)
-                {
-                    ++nonPlayerCount;
-                    if (g_Retained[i].RetainStartSec < oldestNonPlayerTime)
-                    {
-                        oldestNonPlayerTime = g_Retained[i].RetainStartSec;
-                        oldestNonPlayerIdx = i;
-                    }
-                }
+                FarRetainedEntry fe = g_FarEntries[farIdx];
+                RemoveFarAt(farIdx);
+                WakeFarEntry(fe);
             }
 
-            if (!nearPlayer && nonPlayerCount >= kMaxNonPlayerRetained)
+            int32_t nearSlot = FindNearByGuid(actorGuid);
+            const bool existingNear = (nearSlot >= 0);
+            if (!existingNear)
             {
-                if (oldestNonPlayerIdx < 0) return false;
-                DestroyAndRemoveRetainedAt(oldestNonPlayerIdx);
-                if (g_RetainedCount >= kRetainedStorageCap) return false;
-                slot = g_RetainedCount++;
+                while (g_NearCount >= g_MaxNearPinnedActors || g_NearCount >= kNearBufferStorageCap)
+                {
+                    const int32_t oldestNear = FindOldestNearIndex();
+                    if (oldestNear < 0) return false;
+                    const double t0 = NowMs();
+                    DestroyAndRemoveNearAt(oldestNear);
+                    g_FrameCleanupDestroyMs += (NowMs() - t0);
+                }
+                nearSlot = g_NearCount++;
             }
-            else if (g_RetainedCount < g_MaxRetainedActors && g_RetainedCount < kRetainedStorageCap)
+
+            g_NearGuids[nearSlot] = actorGuid;
+            NearPinnedEntry &ne = g_NearEntries[nearSlot];
+            if (!existingNear)
             {
-                slot = g_RetainedCount++;
+                ne.ActorTickDisabled = false;
+                ne.TicksProcessed = false;
+                ne.SavedTickCompCount = 0;
+                ne.HadCollision = hadCollision;
+                ne.HadVisible = hadVisible;
             }
             else
             {
-                if (oldestNonPlayerIdx < 0) return false;
-                DestroyAndRemoveRetainedAt(oldestNonPlayerIdx);
-                if (g_RetainedCount >= kRetainedStorageCap) return false;
-                slot = g_RetainedCount++;
+                if (hadCollision) ne.HadCollision = true;
+                if (hadVisible) ne.HadVisible = true;
             }
+            ne.NetGuid = actorGuid;
+            ne.Actor = actor;
+            ne.InternalIndex = internalIndex;
+            ne.SerialNumber = item.SerialNumber;
+            ne.Driver = driver;
+            ne.PosX = ax;
+            ne.PosY = ay;
+            ne.VerifyEnterCm = verifyEnterCm;
+            ne.VerifyExitCm = verifyExitCm;
+            ne.UnpinRadiusCm = unpinRadiusCm;
+            ne.FastVerify = fastVerify;
+            ne.IsVehicle = (kind == ActorKind::GroundVehicle);
+            ne.PendingUnpinDestroy = false;
+            ne.RetainStartSec = nowSec;
+            ne.UnverifiedSinceSec = -1.0;
+
+            if constexpr (kFarBufferSleepMode)
+            {
+                if (!ne.TicksProcessed && g_FrameCollisionToggleMs < 2.2)
+                {
+                    const double tt0 = NowMs();
+                    SafeSleepActorAndComponentTicks(actor, &ne.ActorTickDisabled, ne.SavedTickCompIdx, &ne.SavedTickCompCount);
+                    ne.TicksProcessed = true;
+                    g_FrameCollisionToggleMs += (NowMs() - tt0);
+                }
+            }
+
+            SafeSetBitU8(actorChannel, kOff_Chan_Flags30, 0x04u);
+            return true;
         }
 
-        RetainedActorEntry &e = g_Retained[slot];
-        e.NetGuid = actorGuid;
-        e.Actor = actor;
-        e.InternalIndex = internalIndex;
-        e.SerialNumber = item.SerialNumber;
-        e.Driver = driver;
-        e.PosX = ax;
-        e.PosY = ay;
-        e.PosZ = az;
-        e.PinnedNearPlayer = nearPlayer;
-        e.RetainStartSec = nowSec;
-        e.UnverifiedSinceSec = -1.0;
-        e.FarSinceSec = -1.0;
+        if (kind == ActorKind::GroundVehicle)
+        {
+            return false;
+        }
+
+        if (!InsertOrUpdateFarBuffer(
+                actorGuid,
+                actor,
+                internalIndex,
+                item.SerialNumber,
+                driver,
+                ax,
+                ay,
+                verifyEnterCm,
+                verifyExitCm,
+                fastVerify,
+                hadCollision,
+                hadVisible,
+                nowSec))
+        {
+            return false;
+        }
 
         SafeSetBitU8(actorChannel, kOff_Chan_Flags30, 0x04u);
         return true;
@@ -1382,17 +2954,19 @@ namespace NetBudget
     {
         const bool onGameThread = (g_GameThreadId == 0 || GetCurrentThreadId() == g_GameThreadId);
 
-        // Immediately drop from retention cache if server closed for Destroyed / LevelUnloaded / TearOff.
-        if (onGameThread && g_RetainedCount > 0 &&
+        if (onGameThread &&
             (bForDestroy || (closeReason != kCloseReason_Relevancy && closeReason != kCloseReason_Dormancy)))
         {
             uint32_t closingGuid = 0;
             if (SafeReadU32(actorChannel, kOff_Chan_ActorNetGuid, &closingGuid) && closingGuid != 0)
             {
-                const int32_t idx = FindRetainedByGuid(closingGuid);
-                if (idx >= 0)
+                EraseQueuedPos(closingGuid);
+                if (HasAnyRetained() && IsRetainedByGuid(closingGuid))
                 {
-                    RemoveRetainedAt(idx);
+                    void *chanActor = nullptr;
+                    SafeReadPtr(actorChannel, kOff_Chan_Actor, &chanActor);
+                    const bool destroyIfAlive = (chanActor == nullptr && closeReason != kCloseReason_LevelUnloaded);
+                    RemoveOrDestroyRetainedOnExplicitClose(closingGuid, destroyIfAlive);
                 }
             }
         }
@@ -1415,18 +2989,25 @@ namespace NetBudget
                 !SafeCallDriverIsServer(driver))
             {
                 if (actor == nullptr && queuedNum > 0 &&
-                    (closeReason == kCloseReason_Relevancy || closeReason == kCloseReason_LevelUnloaded) &&
-                    !KeepProcessingMapContains(conn, actorGuid))
+                    (closeReason == kCloseReason_Relevancy || closeReason == kCloseReason_LevelUnloaded))
                 {
                     EraseQueuedPos(actorGuid);
-                    return Orig_ActorChannelCleanUp(actorChannel, true, closeReason);
+                    if (!KeepProcessingMapContains(conn, actorGuid))
+                    {
+                        return Orig_ActorChannelCleanUp(actorChannel, true, closeReason);
+                    }
                 }
 
-                if (actor != nullptr && queuedNum == 0 &&
-                    closeReason == kCloseReason_Relevancy &&
-                    TryRetainStructureOnRelevancyClose(actorChannel, actor, conn, driver, actorGuid))
+                if (actor != nullptr && queuedNum == 0 && closeReason == kCloseReason_Relevancy)
                 {
-                    return Orig_ActorChannelCleanUp(actorChannel, false, kCloseReason_Dormancy);
+                    if (TryRetainActorOnRelevancyClose(actorChannel, actor, driver, actorGuid))
+                    {
+                        return Orig_ActorChannelCleanUp(actorChannel, false, kCloseReason_Dormancy);
+                    }
+                    const double t0 = NowMs();
+                    const bool res = Orig_ActorChannelCleanUp(actorChannel, bForDestroy, closeReason);
+                    g_FrameCleanupDestroyMs += (NowMs() - t0);
+                    return res;
                 }
             }
         }
@@ -1450,9 +3031,6 @@ namespace NetBudget
             return Orig_ExecuteIfSafeWorldTick(delegateInst, world, tickType, deltaSeconds);
         }
 
-        const int32_t profile = g_ActiveProfile.load(std::memory_order_relaxed);
-
-        // Instant 1-frame modification rebuild for nearby structures (<= 50m from player always, or camera when settled)
         bool isNearActor = false;
         int32_t weakIdx = -1;
         int32_t weakSerial = 0;
@@ -1464,14 +3042,14 @@ namespace NetBudget
                 (item.Flags & kUObjFlag_UnreachableOrPendingKill) == 0)
             {
                 float ax = 0.0f, ay = 0.0f, az = 0.0f;
-                if (SafeReadActorWorldPos(item.Object, &ax, &ay, &az) && IsWithinInstantRadius(ax, ay, profile))
+                if (SafeReadActorWorldPos(item.Object, &ax, &ay, &az) && IsWithinInstantRadius(ax, ay))
                 {
                     isNearActor = true;
                 }
             }
         }
 
-        const double modBudgetMs = GetModRebuildBudgetMs(profile);
+        const double modBudgetMs = GetModRebuildBudgetMs();
 
         if (!isNearActor && g_FrameModRebuildCount >= 1 && g_FrameModRebuildMs >= modBudgetMs)
         {
@@ -1508,6 +3086,12 @@ namespace NetBudget
     static const char *kSig_ActorDestroy =
         "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 40 33 FF 41 0F B6 F0 F6 41 5C 08 0F B6 EA 48 8B D9 0F 85 ?? ?? ?? ?? 8B 41 0C 3B 05";
 
+    static const char *kSig_ActorSetEnableCollision =
+        "4C 8B DC 56 48 81 EC 00 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 F0 00 00 00 44 0F B6 41 5C 48 8B F1 41 0F B6 C0 C0 E8 02 24 01 3A C2";
+
+    static const char *kSig_ActorSetTickEnabled =
+        "48 89 5C 24 08 57 48 83 EC 20 F6 41 32 02 0F B6 FA 48 8B D9 74 1B BA 30 00 00 00 E8 ?? ?? ?? ?? 84 C0 75 0D 48 8D 4B 28";
+
     static const char *kSig_FNameToString =
         "48 89 5C 24 18 48 89 74 24 20 57 48 83 EC 30 8B 01 48 8B F1 44 8B 49 04 8B F8 C1 EF 10 48 8B DA 0F B7 C8 89 4C 24 44";
 
@@ -1515,9 +3099,10 @@ namespace NetBudget
     {
         if (g_HooksInstalled || !exeModule) return g_HooksInstalled;
 
-        if (maxRetainedActors < 256) maxRetainedActors = 256;
-        if (maxRetainedActors > kRetainedStorageCap) maxRetainedActors = kRetainedStorageCap;
-        g_MaxRetainedActors = maxRetainedActors;
+        int32_t nearCap = maxRetainedActors / 2;
+        if (nearCap < 256) nearCap = 256;
+        if (nearCap > kNearBufferStorageCap) nearCap = kNearBufferStorageCap;
+        g_MaxNearPinnedActors = nearCap;
 
         NowMs();
 
@@ -1528,7 +3113,18 @@ namespace NetBudget
         const uintptr_t addrWorldExecIfSafe = HookEngine::PatternScanModule(exeModule, kSig_WorldDelegateExecuteIfSafe);
         const uintptr_t addrModUpdate = HookEngine::PatternScanModule(exeModule, kSig_BuildableDeferredModUpdate);
         const uintptr_t addrActorDestroy = HookEngine::PatternScanModule(exeModule, kSig_ActorDestroy);
+        const uintptr_t addrSetCollision = HookEngine::PatternScanModule(exeModule, kSig_ActorSetEnableCollision);
+        const uintptr_t addrSetActorTick = HookEngine::PatternScanModule(exeModule, kSig_ActorSetTickEnabled);
         const uintptr_t addrFNameToString = HookEngine::PatternScanModule(exeModule, kSig_FNameToString);
+
+        if (addrSetCollision)
+        {
+            Engine_SetActorEnableCollision = reinterpret_cast<FnActorSetEnableCollision>(addrSetCollision);
+        }
+        if (addrSetActorTick)
+        {
+            Engine_SetActorTickEnabled = reinterpret_cast<FnActorSetTickEnabled>(addrSetActorTick);
+        }
 
         if (addrActorDestroy)
         {
@@ -1610,12 +3206,8 @@ namespace NetBudget
             }
         }
         g_PatchedVtableCount = 0;
-        g_RetainedCount = 0;
-    }
-
-    void SetActiveProfile(int32_t activeProfile)
-    {
-        g_ActiveProfile.store(activeProfile, std::memory_order_release);
+        g_NearCount = 0;
+        g_FarCount = 0;
     }
 
     void SetGameThreadId(DWORD tid)
@@ -1626,7 +3218,7 @@ namespace NetBudget
         }
     }
 
-    void NotifyCameraAndFrame(float camX, float camY, float camZ, float lastFrameMs)
+    void NotifyCameraAndFrame(float camX, float camY, float camZ, float camSpeed2DMps, float lastFrameMs)
     {
         if (g_GameThreadId != 0 && GetCurrentThreadId() != g_GameThreadId)
         {
@@ -1636,9 +3228,33 @@ namespace NetBudget
         g_CamX = camX;
         g_CamY = camY;
         g_CamZ = camZ;
+        g_CamSpeed2DMps = camSpeed2DMps;
         g_HasCameraPos = true;
 
-        if (lastFrameMs > 1.0f && lastFrameMs < 50.0f)
+        const double now = NowMs();
+
+        if (g_TickDispatchStartMs > 0.0)
+        {
+            const double activeTickMs = now - g_TickDispatchStartMs;
+            g_TickDispatchStartMs = 0.0;
+
+            if (activeTickMs >= 0.2 && activeTickMs < 50.0)
+            {
+                const double thisFrameModMs = g_FrameNetSpawnMs + g_FrameModRebuildMs + g_FrameCleanupDestroyMs;
+                double estBase = (activeTickMs - thisFrameModMs) + 1.2;
+
+                if (lastFrameMs > 19.5f && lastFrameMs < 80.0f)
+                {
+                    const double gpuBoundBase = static_cast<double>(lastFrameMs) - thisFrameModMs - 4.0;
+                    if (gpuBoundBase > estBase) estBase = gpuBoundBase;
+                }
+
+                if (estBase < 2.0) estBase = 2.0;
+                if (estBase > 14.0) estBase = 14.0;
+                g_BaseFrameMs = g_BaseFrameMs * 0.88 + estBase * 0.12;
+            }
+        }
+        else if (lastFrameMs > 1.0f && lastFrameMs < 50.0f)
         {
             double estBase = static_cast<double>(lastFrameMs) - g_LastFrameTotalNetMs;
             if (estBase < 2.0) estBase = 2.0;
@@ -1646,15 +3262,25 @@ namespace NetBudget
             g_BaseFrameMs = g_BaseFrameMs * 0.90 + estBase * 0.10;
         }
 
-        const double now = NowMs();
         if ((now - g_LastFrameResetMs) >= 50.0)
         {
             ResetFrameBudgetsNow(now);
         }
     }
 
+    bool GetLocalPlayerPos(float *outX, float *outY, float *outZ)
+    {
+        if (!g_HasPlayerPos)
+        {
+            return false;
+        }
+        if (outX) *outX = g_PlayerX;
+        if (outY) *outY = g_PlayerY;
+        if (outZ) *outZ = g_PlayerZ;
+        return true;
+    }
+
     bool IsActive()
     {
         return g_HooksInstalled && !g_ShuttingDown.load(std::memory_order_acquire);
     }
-} // namespace NetBudget

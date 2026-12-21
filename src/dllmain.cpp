@@ -6,15 +6,10 @@
 
 #include "hook.h"
 #include "net_budget.h"
-// #include "map_opt.h"
 
 static constexpr float kAnchorRetentionSec = 10.0f;
 static constexpr float kAnchorBoost = 0.85f;
-static constexpr float kFastPanSpeedMps = 18.0f;
-static constexpr float kPanSettleDelayMs = 80.0f;
-static constexpr float kAircraftAltitudeDeltaM = 30.0f;
-static constexpr float kAircraftSustainedSpeedMps = 26.0f;
-static constexpr float kAircraftExitDelaySec = 2.0f;
+static constexpr float kGCDeferSpeedMps = 18.0f;
 static constexpr float kMaxGCDeferSec = 10.0f;
 
 struct HardwareProfile
@@ -25,15 +20,6 @@ struct HardwareProfile
 };
 
 static HardwareProfile g_HwProfile = {};
-
-enum StreamProfile : int32_t
-{
-    kProfileSettled = 0,
-    kProfileFastPan = 1,
-    kProfileAircraft = 2
-};
-
-static std::atomic<int32_t> g_ActiveProfile{kProfileSettled};
 
 static bool QueryBestGpuVramMB(uint64_t &outEffectiveVramMB)
 {
@@ -115,37 +101,31 @@ static HardwareProfile DetectHardwareProfile()
     uint64_t vramMB = 0;
     if (QueryBestGpuVramMB(vramMB))
     {
-        if (vramMB >= 15000ULL) // 16 GB+ VRAM
+        if (vramMB >= 10500ULL)
         {
-            hw.StreamingPoolSizeMB = 8192;
-            hw.MaxTempMemoryMB = 512;
-            hw.MaxRetainedActors = 1024;
-        }
-        else if (vramMB >= 10500ULL) // 10-12 GB VRAM
-        {
-            hw.StreamingPoolSizeMB = 6144;
+            hw.StreamingPoolSizeMB = 4096;
             hw.MaxTempMemoryMB = 384;
             hw.MaxRetainedActors = 1024;
         }
-        else if (vramMB >= 7200ULL) // 8 GB VRAM
+        else if (vramMB >= 7200ULL)
         {
             hw.StreamingPoolSizeMB = 4096;
             hw.MaxTempMemoryMB = 320;
             hw.MaxRetainedActors = 1024;
         }
-        else if (vramMB >= 5200ULL) // 6 GB VRAM
+        else if (vramMB >= 5200ULL)
         {
             hw.StreamingPoolSizeMB = 2560;
             hw.MaxTempMemoryMB = 256;
             hw.MaxRetainedActors = 768;
         }
-        else if (vramMB >= 3500ULL) // 4 GB VRAM
+        else if (vramMB >= 3500ULL)
         {
             hw.StreamingPoolSizeMB = 1536;
             hw.MaxTempMemoryMB = 192;
             hw.MaxRetainedActors = 512;
         }
-        else // <= 3 GB VRAM / iGPU
+        else
         {
             hw.StreamingPoolSizeMB = 1024;
             hw.MaxTempMemoryMB = 128;
@@ -153,19 +133,18 @@ static HardwareProfile DetectHardwareProfile()
         }
     }
 
-    // 2. System RAM safety clamps (prevents OS paging on 8-16 GB RAM PCs)
     MEMORYSTATUSEX ms = {};
     ms.dwLength = sizeof(ms);
     if (GlobalMemoryStatusEx(&ms))
     {
         const uint64_t ramMB = ms.ullTotalPhys / (1024ULL * 1024ULL);
-        if (ramMB < 10240ULL) // <= 8 GB RAM
+        if (ramMB < 10240ULL)
         {
             if (hw.StreamingPoolSizeMB > 2048) hw.StreamingPoolSizeMB = 2048;
             if (hw.MaxTempMemoryMB > 192) hw.MaxTempMemoryMB = 192;
             if (hw.MaxRetainedActors > 512) hw.MaxRetainedActors = 512;
         }
-        else if (ramMB < 18432ULL) // 12-16 GB RAM
+        else if (ramMB < 18432ULL)
         {
             if (hw.StreamingPoolSizeMB > 4096) hw.StreamingPoolSizeMB = 4096;
             if (hw.MaxTempMemoryMB > 320) hw.MaxTempMemoryMB = 320;
@@ -177,7 +156,7 @@ static HardwareProfile DetectHardwareProfile()
 }
 
 static constexpr uint32_t kECVF_SetByConsole = 0x0A000000u;
-static constexpr uint64_t kNullWeakObjectPtr = 0x00000000FFFFFFFFULL; // FWeakObjectPtr{ INDEX_NONE (-1), 0 }
+static constexpr uint64_t kNullWeakObjectPtr = 0x00000000FFFFFFFFULL;
 
 using FnSetupConsoleSingleton = void(__fastcall *)();
 static FnSetupConsoleSingleton Engine_SetupConsoleSingleton = nullptr;
@@ -204,7 +183,7 @@ static void *FindEngineCVar(const wchar_t *name)
         if (!mgr) return nullptr;
 
         void **vtbl = *reinterpret_cast<void ***>(mgr);
-        if (!vtbl || !vtbl[22]) return nullptr; // +0xB0: FindConsoleVariable
+        if (!vtbl || !vtbl[22]) return nullptr;
 
         auto fnFind = reinterpret_cast<void *(__fastcall *)(void *, const wchar_t *, bool)>(vtbl[22]);
         return fnFind(mgr, name, true);
@@ -220,7 +199,7 @@ static void CVarSetString(void *cvar, const wchar_t *valStr)
     if (!cvar) return;
 
     void **vtbl = *reinterpret_cast<void ***>(cvar);
-    if (!vtbl || !vtbl[16]) return; // +0x80: Set(const TCHAR*, EConsoleVariableFlags)
+    if (!vtbl || !vtbl[16]) return;
 
     reinterpret_cast<void(__fastcall *)(void *, const wchar_t *, uint32_t)>(vtbl[16])(cvar, valStr, kECVF_SetByConsole);
 }
@@ -274,7 +253,7 @@ static void ApplyEngineCVarsOnceImpl()
 
     if (NetBudget::IsActive())
     {
-        ApplyCVarInt(L"net.ProcessQueuedBunchesMillisecondLimit", 60);
+        ApplyCVarInt(L"net.ProcessQueuedBunchesMillisecondLimit", 500);
     }
     ApplyCVarInt(L"net.ActorChannelPool", 1);
 
@@ -326,27 +305,11 @@ static FVector3f g_HomeAnchorOrigin = {};
 static bool g_HasHomeAnchor = false;
 static double g_LastHomeAnchorTimeSec = -100.0;
 static double g_TotalTimeSec = 0.0;
-static double g_LastFastPanTimeSec = -100.0;
-static double g_FastPanStartSec = -100.0;
-static float g_SmoothedSpeedMps = 0.0f;
-static float g_SmoothedHorizSpeedMps = 0.0f;
+static float g_SmoothedCamSpeed2DMps = 0.0f;
+static double g_FastMoveStartSec = -100.0;
+static bool g_WasFastMoving = false;
 
-static bool g_HasGroundBaselineZ = false;
-static float g_GroundBaselineZ = 0.0f;
-static double g_StationaryHighSec = 0.0;
-static double g_SustainedFlightSec = 0.0;
-static double g_LastAircraftTriggerSec = -100.0;
-static bool g_WasInAircraftMode = false;
-
-static float Dist3D(const FVector3f &a, const FVector3f &b)
-{
-    const float dx = a.X - b.X;
-    const float dy = a.Y - b.Y;
-    const float dz = a.Z - b.Z;
-    return sqrtf(dx * dx + dy * dy + dz * dz);
-}
-
-static float Dist2D(const FVector3f &a, const FVector3f &b)
+static inline float Dist2D(const FVector3f &a, const FVector3f &b)
 {
     const float dx = a.X - b.X;
     const float dy = a.Y - b.Y;
@@ -394,181 +357,71 @@ static void __fastcall Hook_AddViewInformation(
     const bool isNewFrame = (g_LastFrameQpc.QuadPart == 0) || (dtSec >= 0.00025f);
     if (isNewFrame)
     {
-        NetBudget::SetGameThreadId(GetCurrentThreadId());
-        NetBudget::NotifyCameraAndFrame(viewOrigin->X, viewOrigin->Y, viewOrigin->Z, dtSec * 1000.0f);
-
         g_LastFrameQpc = nowQpc;
         if (dtSec > 0.0f && dtSec < 5.0f)
         {
             g_TotalTimeSec += dtSec;
         }
 
-        float rawSpeedMps = 0.0f;
-        float rawHorizMps = 0.0f;
-        float vertSpeedMps = 0.0f;
-        bool teleported = false;
-
         if (g_HasPrevView && dtSec > 0.0002f && dtSec < 1.0f)
         {
-            const float stepMeters = Dist3D(*viewOrigin, g_PrevViewOrigin) * 0.01f;
-            if (stepMeters > 350.0f)
+            const float stepMeters2D = Dist2D(*viewOrigin, g_PrevViewOrigin) * 0.01f;
+            if (stepMeters2D > 350.0f)
             {
-                teleported = true;
-                g_SmoothedSpeedMps = 0.0f;
-                g_SmoothedHorizSpeedMps = 0.0f;
+                g_SmoothedCamSpeed2DMps = 0.0f;
                 g_HomeAnchorOrigin = *viewOrigin;
                 g_HasHomeAnchor = true;
                 g_LastHomeAnchorTimeSec = -100.0;
-                g_GroundBaselineZ = viewOrigin->Z;
-                g_HasGroundBaselineZ = true;
-                g_SustainedFlightSec = 0.0;
-                g_StationaryHighSec = 0.0;
+                g_WasFastMoving = false;
             }
             else
             {
-                rawSpeedMps = stepMeters / dtSec;
-                rawHorizMps = (Dist2D(*viewOrigin, g_PrevViewOrigin) * 0.01f) / dtSec;
-                vertSpeedMps = ((viewOrigin->Z - g_PrevViewOrigin.Z) * 0.01f) / dtSec;
-
-                const float alpha = (rawSpeedMps > g_SmoothedSpeedMps) ? 0.55f : 0.45f;
-                g_SmoothedSpeedMps = g_SmoothedSpeedMps + (rawSpeedMps - g_SmoothedSpeedMps) * alpha;
-                const float alphaH = (rawHorizMps > g_SmoothedHorizSpeedMps) ? 0.50f : 0.42f;
-                g_SmoothedHorizSpeedMps = g_SmoothedHorizSpeedMps + (rawHorizMps - g_SmoothedHorizSpeedMps) * alphaH;
+                const float raw2DMps = stepMeters2D / dtSec;
+                const float alpha = (raw2DMps > g_SmoothedCamSpeed2DMps) ? 0.52f : 0.42f;
+                g_SmoothedCamSpeed2DMps += (raw2DMps - g_SmoothedCamSpeed2DMps) * alpha;
             }
         }
         g_PrevViewOrigin = *viewOrigin;
         g_HasPrevView = true;
 
-        if (!g_HasGroundBaselineZ)
+        if (g_SmoothedCamSpeed2DMps >= kGCDeferSpeedMps)
         {
-            g_GroundBaselineZ = viewOrigin->Z;
-            g_HasGroundBaselineZ = true;
-        }
-        else if (!teleported && dtSec > 0.0f && dtSec < 1.0f)
-        {
-            const float deltaZcm = viewOrigin->Z - g_GroundBaselineZ;
-            if (deltaZcm < 0.0f)
+            if (!g_WasFastMoving)
             {
-                const float downAlpha = fminf(1.0f, dtSec * 3.0f);
-                g_GroundBaselineZ += deltaZcm * downAlpha;
-                g_StationaryHighSec = 0.0;
+                g_FastMoveStartSec = g_TotalTimeSec;
+                g_WasFastMoving = true;
             }
-            else if (g_SmoothedHorizSpeedMps < 14.0f && vertSpeedMps < 2.5f && deltaZcm < 1800.0f)
-            {
-                const float upAlpha = fminf(1.0f, dtSec * 0.65f);
-                g_GroundBaselineZ += deltaZcm * upAlpha;
-                g_StationaryHighSec = 0.0;
-            }
-            else if (g_SmoothedHorizSpeedMps < 8.0f && fabsf(vertSpeedMps) < 0.8f)
-            {
-                g_StationaryHighSec += dtSec;
-                if (g_StationaryHighSec >= 3.5)
-                {
-                    const float settleAlpha = fminf(1.0f, dtSec * 0.8f);
-                    g_GroundBaselineZ += deltaZcm * settleAlpha;
-                }
-            }
-            else
-            {
-                g_StationaryHighSec = 0.0;
-            }
-        }
-
-        const float altAboveGroundM = (viewOrigin->Z - g_GroundBaselineZ) * 0.01f;
-
-        if (!teleported && dtSec > 0.0f && dtSec < 1.0f)
-        {
-            if (g_SmoothedHorizSpeedMps >= kAircraftSustainedSpeedMps)
-            {
-                g_SustainedFlightSec += dtSec;
-            }
-            else
-            {
-                g_SustainedFlightSec = fmax(0.0, g_SustainedFlightSec - dtSec * 1.5);
-            }
-        }
-
-        const float distFromHomeM = g_HasHomeAnchor ? (Dist2D(*viewOrigin, g_HomeAnchorOrigin) * 0.01f) : 0.0f;
-        const bool highAltitudeNow = (altAboveGroundM >= kAircraftAltitudeDeltaM);
-        const bool sustainedFlightNow = (g_SustainedFlightSec >= 1.8 && distFromHomeM >= 160.0f);
-
-        bool inAircraft = g_WasInAircraftMode;
-        if (highAltitudeNow || sustainedFlightNow)
-        {
-            g_LastAircraftTriggerSec = g_TotalTimeSec;
-            inAircraft = true;
-        }
-        else if (inAircraft)
-        {
-            if ((g_TotalTimeSec - g_LastAircraftTriggerSec) >= static_cast<double>(kAircraftExitDelaySec))
-            {
-                inAircraft = false;
-                g_HomeAnchorOrigin = *viewOrigin;
-                g_HasHomeAnchor = true;
-                g_LastHomeAnchorTimeSec = -100.0;
-            }
-        }
-        g_WasInAircraftMode = inAircraft;
-
-        int32_t nextProfile = kProfileSettled;
-        if (inAircraft)
-        {
-            nextProfile = kProfileAircraft;
         }
         else
         {
-            const bool prevFastPan = (g_ActiveProfile.load(std::memory_order_relaxed) == kProfileFastPan);
-            if (g_SmoothedSpeedMps >= kFastPanSpeedMps)
-            {
-                if (!prevFastPan)
-                {
-                    g_FastPanStartSec = g_TotalTimeSec;
-                }
-                g_LastFastPanTimeSec = g_TotalTimeSec;
-                nextProfile = kProfileFastPan;
-            }
-            else if (prevFastPan)
-            {
-                if ((g_TotalTimeSec - g_LastFastPanTimeSec) < static_cast<double>(kPanSettleDelayMs) * 0.001)
-                {
-                    nextProfile = kProfileFastPan;
-                }
-                else
-                {
-                    nextProfile = kProfileSettled;
-                }
-            }
+            g_WasFastMoving = false;
         }
 
-        g_ActiveProfile.store(nextProfile, std::memory_order_release);
-        NetBudget::SetActiveProfile(nextProfile);
+        NetBudget::SetGameThreadId(GetCurrentThreadId());
+        NetBudget::NotifyCameraAndFrame(viewOrigin->X, viewOrigin->Y, viewOrigin->Z, g_SmoothedCamSpeed2DMps, dtSec * 1000.0f);
         ApplyEngineCVarsOnceOnGameThread();
 
-        if (!inAircraft)
+        float px = 0.0f, py = 0.0f, pz = 0.0f;
+        if (NetBudget::GetLocalPlayerPos(&px, &py, &pz))
         {
-            if (g_SmoothedSpeedMps < kFastPanSpeedMps * 0.95f &&
-                (!g_HasHomeAnchor || Dist3D(*viewOrigin, g_HomeAnchorOrigin) * 0.01f < 35.0f))
-            {
-                g_HomeAnchorOrigin = *viewOrigin;
-                g_HasHomeAnchor = true;
-            }
-            else if (!g_HasHomeAnchor)
-            {
-                g_HomeAnchorOrigin = *viewOrigin;
-                g_HasHomeAnchor = true;
-            }
+            g_HomeAnchorOrigin = {px, py, pz};
+            g_HasHomeAnchor = true;
+        }
+        else if (!g_HasHomeAnchor)
+        {
+            g_HomeAnchorOrigin = *viewOrigin;
+            g_HasHomeAnchor = true;
+        }
 
-            // Only drop a single non-stacking home VRAM anchor while actually looking away from home
-            // (0 anchors while standing still -> zero idle streaming overhead!).
-            const float distHome3D = g_HasHomeAnchor ? (Dist3D(*viewOrigin, g_HomeAnchorOrigin) * 0.01f) : 0.0f;
-            if (g_HasHomeAnchor &&
-                (nextProfile == kProfileFastPan || distHome3D >= 25.0f) &&
-                (g_TotalTimeSec - g_LastHomeAnchorTimeSec) >= 9.0)
-            {
-                Orig_AddViewInformation(thisCollection, &g_HomeAnchorOrigin, screenSize, fovScreenSize,
-                                        boostFactor * kAnchorBoost, false, kAnchorRetentionSec, kNullWeakObjectPtr);
-                g_LastHomeAnchorTimeSec = g_TotalTimeSec;
-            }
+        const float distHome2DM = g_HasHomeAnchor ? (Dist2D(*viewOrigin, g_HomeAnchorOrigin) * 0.01f) : 0.0f;
+        if (g_HasHomeAnchor &&
+            distHome2DM >= 25.0f &&
+            distHome2DM <= 220.0f &&
+            (g_TotalTimeSec - g_LastHomeAnchorTimeSec) >= 9.0)
+        {
+            Orig_AddViewInformation(thisCollection, &g_HomeAnchorOrigin, screenSize, fovScreenSize,
+                                    boostFactor * kAnchorBoost, false, kAnchorRetentionSec, kNullWeakObjectPtr);
+            g_LastHomeAnchorTimeSec = g_TotalTimeSec;
         }
     }
 
@@ -580,13 +433,13 @@ static float __fastcall Hook_GetTimeBetweenGCPasses(void *thisEngine)
 {
     const float baseInterval = Orig_GetTimeBetweenGCPasses(thisEngine);
 
-    if (g_ActiveProfile.load(std::memory_order_acquire) != kProfileFastPan)
+    if (!g_WasFastMoving || g_SmoothedCamSpeed2DMps < kGCDeferSpeedMps)
     {
         return baseInterval;
     }
 
-    const double continuousPanSec = g_TotalTimeSec - g_FastPanStartSec;
-    if (continuousPanSec >= 0.0 && continuousPanSec < static_cast<double>(kMaxGCDeferSec))
+    const double continuousMoveSec = g_TotalTimeSec - g_FastMoveStartSec;
+    if (continuousMoveSec >= 0.0 && continuousMoveSec < static_cast<double>(kMaxGCDeferSec))
     {
         return baseInterval + kMaxGCDeferSec;
     }
