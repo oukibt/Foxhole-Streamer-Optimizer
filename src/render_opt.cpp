@@ -57,7 +57,6 @@ namespace RenderOpt
         "4C 8B F2 4D 8B F8 0F B6 55 58 48 8B D9 E8 ?? ?? ?? ?? 49 63 46 08 "
         "4C 8D 15 ?? ?? ?? ?? 4D 8B 6F 08 33 FF 44 8B 05 ?? ?? ?? ??";
 
-    // Sync both GHZBOcclusion (InitViews) and ShadowedValue +0x40 (RenderHzb) at frame boundary
     static void ResolveHzbShadowPtrOnGameThreadSEH()
     {
         if (g_HzbShadowLookedUp || !g_HzbVarPtr || !g_FnFindCVar) return;

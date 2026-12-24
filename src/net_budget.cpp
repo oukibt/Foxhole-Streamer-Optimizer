@@ -3509,7 +3509,6 @@ namespace NetBudget
             return true;
         }
 
-        // Offline / Sandbox fallback when UNetDriver is not ticking
         void *pc = FindLocalPlayerControllerSEH();
         if (!pc) return false;
 
