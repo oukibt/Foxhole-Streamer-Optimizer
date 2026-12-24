@@ -57,14 +57,15 @@ namespace RenderOpt
         "4C 8B F2 4D 8B F8 0F B6 55 58 48 8B D9 E8 ?? ?? ?? ?? 49 63 46 08 "
         "4C 8D 15 ?? ?? ?? ?? 4D 8B 6F 08 33 FF 44 8B 05 ?? ?? ?? ??";
 
+    // Sync both GHZBOcclusion (InitViews) and ShadowedValue +0x40 (RenderHzb) at frame boundary
     static void ResolveHzbShadowPtrOnGameThreadSEH()
     {
         if (g_HzbShadowLookedUp || !g_HzbVarPtr || !g_FnFindCVar) return;
-        g_HzbShadowLookedUp = true;
         __try
         {
             void *cvHzb = g_FnFindCVar(L"r.HZBOcclusion");
             if (!cvHzb) return;
+            g_HzbShadowLookedUp = true;
             const auto *base = reinterpret_cast<const uint8_t *>(cvHzb);
             int32_t *const refPtr = *reinterpret_cast<int32_t *const *>(base + 0x38);
             if (refPtr == g_HzbVarPtr)
@@ -75,6 +76,7 @@ namespace RenderOpt
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
+            g_HzbShadowLookedUp = true;
         }
     }
 
@@ -325,7 +327,7 @@ namespace RenderOpt
         {L"r.Shadow.CachePreshadow",          false, nullptr, false, false, 1,  0.0f,   false, 0, 0.0f},
     };
 
-    static bool ResolveAndCaptureCVarSEH(ManagedCVar &cv)
+    static bool ResolveAndRefreshOrigSEH(ManagedCVar &cv)
     {
         __try
         {
@@ -336,7 +338,7 @@ namespace RenderOpt
             }
             if (!cv.Handle) return false;
 
-            if (!cv.CapturedOrig)
+            if (!cv.HasApplied)
             {
                 void **vtbl = *reinterpret_cast<void ***>(cv.Handle);
                 if (!vtbl || !vtbl[16] || !vtbl[18] || !vtbl[19])
@@ -377,7 +379,8 @@ namespace RenderOpt
     static void SetManagedInt(CVarId id, int32_t value)
     {
         ManagedCVar &cv = g_CVars[id];
-        if (!ResolveAndCaptureCVarSEH(cv)) return;
+        if (!ResolveAndRefreshOrigSEH(cv)) return;
+        if (!cv.HasApplied && cv.OrigInt == value) return;
         if (cv.HasApplied && cv.LastInt == value) return;
 
         wchar_t buf[24];
@@ -391,7 +394,7 @@ namespace RenderOpt
     static void SetManagedFloat(CVarId id, float value, float minDelta)
     {
         ManagedCVar &cv = g_CVars[id];
-        if (!ResolveAndCaptureCVarSEH(cv)) return;
+        if (!ResolveAndRefreshOrigSEH(cv)) return;
         if (cv.HasApplied && fabsf(cv.LastFloat - value) < minDelta) return;
 
         wchar_t buf[32];
@@ -421,6 +424,34 @@ namespace RenderOpt
             cv.LastInt = cv.OrigInt;
         }
         cv.HasApplied = false;
+    }
+
+    static void ApplyFloatMinBound(CVarId id, float target, float minDelta)
+    {
+        ManagedCVar &cv = g_CVars[id];
+        if (!ResolveAndRefreshOrigSEH(cv)) return;
+        if (target > cv.OrigFloat + minDelta)
+        {
+            SetManagedFloat(id, target, minDelta);
+        }
+        else
+        {
+            RestoreManagedCVar(id);
+        }
+    }
+
+    static void ApplyFloatMaxBound(CVarId id, float target, float minDelta)
+    {
+        ManagedCVar &cv = g_CVars[id];
+        if (!ResolveAndRefreshOrigSEH(cv)) return;
+        if (target < cv.OrigFloat - minDelta)
+        {
+            SetManagedFloat(id, target, minDelta);
+        }
+        else
+        {
+            RestoreManagedCVar(id);
+        }
     }
 
     static void RestoreAllVanillaInternal()
@@ -497,7 +528,7 @@ namespace RenderOpt
 
     void UpdateOnGameThread(float camX, float camY, float camZ, float dtSec)
     {
-        if (!g_Initialized) return;
+        if (!g_Initialized || g_ShuttingDown.load(std::memory_order_acquire)) return;
 
         float px = 0.0f, py = 0.0f, pz = 0.0f;
         bool inAircraft = false;
@@ -541,8 +572,8 @@ namespace RenderOpt
         if (g_AirOptActive && t > 0.0f)
         {
             SetManagedFloat(kCV_DecalStencilThresh, -1.0f, 0.01f);
-            SetManagedFloat(kCV_DecalFadeMult, powf(0.50f, t), 0.015f);
-            SetManagedFloat(kCV_MinRadiusDepthPrepass, 0.03f + (0.180f - 0.03f) * t, 0.005f);
+            ApplyFloatMaxBound(kCV_DecalFadeMult, powf(0.50f, t), 0.015f);
+            ApplyFloatMinBound(kCV_MinRadiusDepthPrepass, 0.03f + (0.180f - 0.03f) * t, 0.005f);
         }
         else
         {
@@ -562,15 +593,30 @@ namespace RenderOpt
         {
             g_HighAltCsmTrim = false;
         }
-        if (ResolveAndCaptureCVarSEH(g_CVars[kCV_ShadowMaxCascades]))
+
+        if (g_HighAltCsmTrim)
         {
-            const int32_t origCascades = g_CVars[kCV_ShadowMaxCascades].OrigInt;
-            const int32_t targetCascades = (g_HighAltCsmTrim && origCascades > 3) ? 3 : origCascades;
-            SetManagedInt(kCV_ShadowMaxCascades, targetCascades);
+            ManagedCVar &cvCasc = g_CVars[kCV_ShadowMaxCascades];
+            if (ResolveAndRefreshOrigSEH(cvCasc) && cvCasc.OrigInt > 3)
+            {
+                SetManagedInt(kCV_ShadowMaxCascades, 3);
+            }
+        }
+        else
+        {
+            RestoreManagedCVar(kCV_ShadowMaxCascades);
         }
 
-        SetManagedFloat(kCV_ShadowRadiusThresh, 0.015f + (0.022f - 0.015f) * t, 0.001f);
-        SetManagedFloat(kCV_MinRadiusCSMDepth, 0.010f + (0.018f - 0.010f) * t, 0.001f);
+        if (t > 0.0f)
+        {
+            ApplyFloatMinBound(kCV_ShadowRadiusThresh, 0.015f + (0.022f - 0.015f) * t, 0.001f);
+            ApplyFloatMinBound(kCV_MinRadiusCSMDepth, 0.010f + (0.018f - 0.010f) * t, 0.001f);
+        }
+        else
+        {
+            RestoreManagedCVar(kCV_ShadowRadiusThresh);
+            RestoreManagedCVar(kCV_MinRadiusCSMDepth);
+        }
 
         ResolveHzbShadowPtrOnGameThreadSEH();
 
@@ -594,7 +640,7 @@ namespace RenderOpt
         }
         else
         {
-            SetManagedInt(kCV_AllowOcclusionQueries, 1);
+            RestoreManagedCVar(kCV_AllowOcclusionQueries);
             g_DesiredHzbOcclusion.store(1, std::memory_order_release);
         }
     }

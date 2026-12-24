@@ -2620,6 +2620,8 @@ namespace NetBudget
         g_FrameModRebuildCount = 0;
     }
 
+    static void ResetLandscapeTileCache();
+
     static void ResetFrameBudgetsIfNeeded(void *netDriver)
     {
         const double now = NowMs();
@@ -2644,6 +2646,7 @@ namespace NetBudget
             g_CachedLocalPlayerIdx = -1;
             g_CachedLocalPlayerSerial = 0;
             g_ClassLocalPlayer = nullptr;
+            ResetLandscapeTileCache();
             g_RawHeightScale = 1.0f;
             g_BufferedHeightScale = 1.0f;
             g_DownscalePeakScale = 1.0f;
@@ -3509,6 +3512,7 @@ namespace NetBudget
             return true;
         }
 
+        // Offline / Sandbox fallback when UNetDriver is not ticking
         void *pc = FindLocalPlayerControllerSEH();
         if (!pc) return false;
 
@@ -3544,6 +3548,14 @@ namespace NetBudget
     static double g_LastLandscapeScanSec = -100.0;
     static int32_t g_LastLandscapeObjSlots = 0;
     static const void *g_ClassLandscapeComponent = nullptr;
+
+    static void ResetLandscapeTileCache()
+    {
+        g_LandscapeTileCount = 0;
+        g_LastLandscapeScanSec = -100.0;
+        g_LastLandscapeObjSlots = 0;
+        g_ClassLandscapeComponent = nullptr;
+    }
 
     static void RefreshLandscapeTileCacheSEH()
     {
@@ -3610,7 +3622,7 @@ namespace NetBudget
 
     bool EstimateTerrainGroundZ(float camX, float camY, float *outGroundZ)
     {
-        if (!outGroundZ) return false;
+        if (!outGroundZ || g_ShuttingDown.load(std::memory_order_acquire)) return false;
         if (!g_GUObjectChunksPtr || !g_GUObjectNumElementsPtr) return false;
 
         const double nowSec = NowSec();
