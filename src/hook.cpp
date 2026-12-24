@@ -4,7 +4,6 @@
 
 namespace HookEngine
 {
-
     struct DecodedInst
     {
         uint8_t len;
@@ -500,5 +499,4 @@ namespace HookEngine
             }
         }
     }
-
 } // namespace HookEngine

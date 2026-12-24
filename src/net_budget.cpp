@@ -118,7 +118,10 @@ namespace NetBudget
     static constexpr size_t kOff_UObj_InternalIndex = 0x0C;
     static constexpr size_t kOff_UObj_ClassPrivate = 0x10;
     static constexpr size_t kOff_UObj_NamePrivate = 0x18;
+    static constexpr size_t kOff_UObj_OuterPrivate = 0x20;
     static constexpr size_t kOff_UStruct_SuperStruct = 0x40;
+    static constexpr size_t kOff_LocalPlayer_PlayerController = 0x30;
+    static constexpr size_t kOff_LocalPlayer_ViewportClient = 0x70;
 
     static constexpr size_t kOff_Actor_PrimaryTickFlags = 0x32;
     static constexpr size_t kOff_Actor_PrimaryTickState = 0x33;
@@ -146,10 +149,15 @@ namespace NetBudget
     static constexpr size_t kOff_CamMgr_POV_Location = 0x1A20;
     static constexpr size_t kOff_CamMgr_POV_Rotation = 0x1A2C;
     static constexpr size_t kOff_Character_Movement = 0x288;
+    static constexpr size_t kOff_Character_BasedMovementBase = 0x298;
     static constexpr size_t kOff_MoveComp_Velocity = 0x0C4;
+    static constexpr size_t kOff_SimChar_MountComponent = 0x09E8;
     static constexpr size_t kOff_SimChar_OccupiedStructure = 0x09F0;
     static constexpr size_t kOff_SimChar_CurrentVehicle = 0x0A00;
     static constexpr size_t kOff_SimVehicle_FlagsB2A = 0x0B2A;
+    static constexpr size_t kOff_SceneComp_AttachParent = 0x0C0;
+    static constexpr size_t kOff_SceneComp_BoundsOrigin = 0x100;
+    static constexpr size_t kOff_SceneComp_BoundsRadius = 0x118;
     static constexpr size_t kOff_SceneComp_WorldTrans = 0x1D0;
 
     static constexpr size_t kOff_Bunch_Flags28 = 0x28;
@@ -212,7 +220,7 @@ namespace NetBudget
 
     enum class ActorKind : uint8_t
     {
-        Unknown = 0
+        Unknown = 0,
         OtherActor = 1,
         PawnOrChar = 2,
         SimCharacter = 3,
@@ -430,6 +438,14 @@ namespace NetBudget
     static double g_PrevPlayerTimeSec = 0.0;
     static float g_PlayerSpeed2DMps = 0.0f;
     static void *g_LocalActiveVehicle = nullptr;
+    static bool g_LocalInAircraft = false;
+    static double g_LastNetDriverTickSec = -100.0;
+
+    static void *g_CachedLocalPlayer = nullptr;
+    static int32_t g_CachedLocalPlayerIdx = -1;
+    static int32_t g_CachedLocalPlayerSerial = 0;
+    static double g_LastLocalPlayerScanSec = -100.0;
+    static const void *g_ClassLocalPlayer = nullptr;
 
     static float g_RawHeightScale = 1.0f;
     static float g_BufferedHeightScale = 1.0f;
@@ -567,9 +583,9 @@ namespace NetBudget
         const float dirRadiusM = EvalDirectionalRadiusM(x, y, g_RawHeightScale, &dist2DM);
         const float rho = dist2DM / dirRadiusM;
 
-        if (rho <= kInnerCoreFraction) return
-        if (rho <= 1.0f) return
-        return
+        if (rho <= kInnerCoreFraction) return 1u;
+        if (rho <= 1.0f) return 2u;
+        return 3u;
     }
 
     static bool SafeReadPtr(const void *base, size_t offset, void **outPtr)
@@ -986,7 +1002,7 @@ namespace NetBudget
             const float cullDistSq = *reinterpret_cast<const float *>(a + kOff_Actor_NetCullDistSq);
 
             float cullDistCm = 6000.0f;
-            if ((f58 & 0x10u) !=
+            if ((f58 & 0x10u) != 0)
             {
                 cullDistCm = 15000.0f;
             }
@@ -1081,25 +1097,94 @@ namespace NetBudget
         }
     }
 
-    static bool SafeQueryPlayerAndCamera(const void *conn, float *outPx, float *outPy, float *outPz, void **outActiveVehicle)
+    static bool IsPawnInAircraft(void *pawn, void **outAircraftActor)
+    {
+        if (outAircraftActor) *outAircraftActor = nullptr;
+        if (!pawn || !IsLiveUObjectPtr(pawn)) return false;
+
+        const ActorKind pk = ClassifyObjectOrArchetype(pawn);
+        if (pk == ActorKind::AirVehicle)
+        {
+            if (outAircraftActor) *outAircraftActor = pawn;
+            return true;
+        }
+
+        if (pk == ActorKind::SimCharacter)
+        {
+            void *veh = nullptr;
+            if (SafeReadPtr(pawn, kOff_SimChar_CurrentVehicle, &veh) && IsLiveUObjectPtr(veh))
+            {
+                if (ClassifyObjectOrArchetype(veh) == ActorKind::AirVehicle)
+                {
+                    if (outAircraftActor) *outAircraftActor = veh;
+                    return true;
+                }
+            }
+
+            void *mountComp = nullptr;
+            if (SafeReadPtr(pawn, kOff_SimChar_MountComponent, &mountComp) && IsLiveUObjectPtr(mountComp))
+            {
+                void *owner = nullptr;
+                if (SafeReadPtr(mountComp, kOff_UObj_OuterPrivate, &owner) && IsLiveUObjectPtr(owner))
+                {
+                    if (ClassifyObjectOrArchetype(owner) == ActorKind::AirVehicle)
+                    {
+                        if (outAircraftActor) *outAircraftActor = owner;
+                        return true;
+                    }
+                }
+            }
+
+            void *moveBase = nullptr;
+            if (SafeReadPtr(pawn, kOff_Character_BasedMovementBase, &moveBase) && IsLiveUObjectPtr(moveBase))
+            {
+                void *owner = nullptr;
+                if (SafeReadPtr(moveBase, kOff_UObj_OuterPrivate, &owner) && IsLiveUObjectPtr(owner))
+                {
+                    if (ClassifyObjectOrArchetype(owner) == ActorKind::AirVehicle)
+                    {
+                        if (outAircraftActor) *outAircraftActor = owner;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        void *comp = nullptr;
+        if (SafeReadPtr(pawn, kOff_Actor_RootComponent, &comp) && IsLiveUObjectPtr(comp))
+        {
+            for (int hop = 0; hop < 4; ++hop)
+            {
+                void *parent = nullptr;
+                if (!SafeReadPtr(comp, kOff_SceneComp_AttachParent, &parent) || !IsLiveUObjectPtr(parent)) break;
+
+                void *owner = nullptr;
+                if (SafeReadPtr(parent, kOff_UObj_OuterPrivate, &owner) && IsLiveUObjectPtr(owner))
+                {
+                    if (owner != pawn && ClassifyObjectOrArchetype(owner) == ActorKind::AirVehicle)
+                    {
+                        if (outAircraftActor) *outAircraftActor = owner;
+                        return true;
+                    }
+                }
+                comp = parent;
+            }
+        }
+
+        return false;
+    }
+
+    static bool SafeQueryPlayerFromController(
+        void *pc,
+        float *outPx,
+        float *outPy,
+        float *outPz,
+        void **outActiveVehicle,
+        bool *outInAircraft)
     {
         if (outActiveVehicle) *outActiveVehicle = nullptr;
-        if (!conn) return false;
-
-        void *pc = nullptr;
-        if (!SafeReadPtr(conn, kOff_Conn_PlayerController, &pc) || !IsLiveUObjectPtr(pc)) return false;
-
-        float cx = 0.0f, cy = 0.0f, cz = 0.0f, tiltSin = 0.34202014f, fwdX = 1.0f, fwdY = 0.0f;
-        if (SafeReadCameraManagerPOV(pc, &cx, &cy, &cz, &tiltSin, &fwdX, &fwdY))
-        {
-            g_CamX = cx;
-            g_CamY = cy;
-            g_CamZ = cz;
-            g_CamTiltSin = tiltSin;
-            g_CamFwd2DX = fwdX;
-            g_CamFwd2DY = fwdY;
-            g_HasCameraPos = true;
-        }
+        if (outInAircraft) *outInAircraft = false;
+        if (!pc || !IsLiveUObjectPtr(pc)) return false;
 
         void *specPawn = nullptr;
         SafeReadPtr(pc, kOff_PC_SpectatorPawn, &specPawn);
@@ -1123,8 +1208,17 @@ namespace NetBudget
             return false;
         }
 
+        void *airActor = nullptr;
+        if (IsPawnInAircraft(pawn, &airActor))
+        {
+            if (outInAircraft) *outInAircraft = true;
+            if (outActiveVehicle) *outActiveVehicle = airActor;
+            if (airActor && SafeReadActorWorldPos(airActor, outPx, outPy, outPz)) return true;
+            return SafeReadActorWorldPos(pawn, outPx, outPy, outPz);
+        }
+
         const ActorKind pk = ClassifyObjectOrArchetype(pawn);
-        if (pk == ActorKind::AirVehicle || pk == ActorKind::GroundVehicle)
+        if (pk == ActorKind::GroundVehicle)
         {
             if (outActiveVehicle) *outActiveVehicle = pawn;
             return SafeReadActorWorldPos(pawn, outPx, outPy, outPz);
@@ -1154,9 +1248,40 @@ namespace NetBudget
         return SafeReadActorWorldPos(pawn, outPx, outPy, outPz);
     }
 
+    static bool SafeQueryPlayerAndCamera(
+        const void *conn,
+        float *outPx,
+        float *outPy,
+        float *outPz,
+        void **outActiveVehicle,
+        bool *outInAircraft)
+    {
+        if (outActiveVehicle) *outActiveVehicle = nullptr;
+        if (outInAircraft) *outInAircraft = false;
+        if (!conn) return false;
+
+        void *pc = nullptr;
+        if (!SafeReadPtr(conn, kOff_Conn_PlayerController, &pc) || !IsLiveUObjectPtr(pc)) return false;
+
+        float cx = 0.0f, cy = 0.0f, cz = 0.0f, tiltSin = 0.34202014f, fwdX = 1.0f, fwdY = 0.0f;
+        if (SafeReadCameraManagerPOV(pc, &cx, &cy, &cz, &tiltSin, &fwdX, &fwdY))
+        {
+            g_CamX = cx;
+            g_CamY = cy;
+            g_CamZ = cz;
+            g_CamTiltSin = tiltSin;
+            g_CamFwd2DX = fwdX;
+            g_CamFwd2DY = fwdY;
+            g_HasCameraPos = true;
+        }
+
+        return SafeQueryPlayerFromController(pc, outPx, outPy, outPz, outActiveVehicle, outInAircraft);
+    }
+
     static void UpdateDynamicFrustumAndPlayer(void *netDriver)
     {
         const double nowSec = NowSec();
+        g_LastNetDriverTickSec = nowSec;
 
         bool gotPlayer = false;
         void *serverConn = nullptr;
@@ -1164,7 +1289,8 @@ namespace NetBudget
         {
             float px = 0.0f, py = 0.0f, pz = 0.0f;
             void *activeVeh = nullptr;
-            if (SafeQueryPlayerAndCamera(serverConn, &px, &py, &pz, &activeVeh))
+            bool inAircraft = false;
+            if (SafeQueryPlayerAndCamera(serverConn, &px, &py, &pz, &activeVeh, &inAircraft))
             {
                 if (g_HasPrevPlayerPos && nowSec > g_PrevPlayerTimeSec)
                 {
@@ -1192,6 +1318,7 @@ namespace NetBudget
                 g_PlayerY = py;
                 g_PlayerZ = pz;
                 g_LocalActiveVehicle = activeVeh;
+                g_LocalInAircraft = inAircraft;
                 g_HasPlayerPos = true;
                 gotPlayer = true;
             }
@@ -1203,6 +1330,7 @@ namespace NetBudget
             g_HasPrevPlayerPos = false;
             g_PlayerSpeed2DMps = 0.0f;
             g_LocalActiveVehicle = nullptr;
+            g_LocalInAircraft = false;
         }
 
         float rawScale = 1.0f;
@@ -1271,7 +1399,7 @@ namespace NetBudget
         {
             if (!actor || !Engine_SetActorEnableCollision) return false;
             const uint8_t f5c = *(reinterpret_cast<const uint8_t *>(actor) + kOff_Actor_Flags5C);
-            if ((f5c & 0x08u) != 0) return
+            if ((f5c & 0x08u) != 0) return false;
             const bool curEnabled = ((f5c & 0x04u) != 0);
             if (curEnabled == enable) return true;
 
@@ -1297,7 +1425,7 @@ namespace NetBudget
             if (!actor) return false;
             const uint8_t f58 = *(reinterpret_cast<const uint8_t *>(actor) + kOff_Actor_Flags58);
             const uint8_t f5c = *(reinterpret_cast<const uint8_t *>(actor) + kOff_Actor_Flags5C);
-            if ((f5c & 0x08u) != 0) return
+            if ((f5c & 0x08u) != 0) return false;
             const bool curHidden = ((f58 & 0x01u) != 0);
             if (curHidden == hidden) return true;
 
@@ -2511,6 +2639,11 @@ namespace NetBudget
             g_ClassSimVehicle = nullptr;
             g_ClassAirVehicle = nullptr;
             g_ClassPlayerImposter = nullptr;
+            g_LocalInAircraft = false;
+            g_CachedLocalPlayer = nullptr;
+            g_CachedLocalPlayerIdx = -1;
+            g_CachedLocalPlayerSerial = 0;
+            g_ClassLocalPlayer = nullptr;
             g_RawHeightScale = 1.0f;
             g_BufferedHeightScale = 1.0f;
             g_DownscalePeakScale = 1.0f;
@@ -3268,6 +3401,86 @@ namespace NetBudget
         }
     }
 
+    static bool IsLocalPlayerClass(const void *leafCls)
+    {
+        const void *cls = leafCls;
+        for (int hop = 0; cls && hop < 8; ++hop)
+        {
+            if (g_ClassLocalPlayer && cls == g_ClassLocalPlayer) return true;
+
+            const uint32_t compIdx = *reinterpret_cast<const uint32_t *>(
+                reinterpret_cast<const uint8_t *>(cls) + kOff_UObj_NamePrivate);
+            char nameBuf[40];
+            if (SafeReadFNameAscii(compIdx, nameBuf, sizeof(nameBuf)))
+            {
+                if (strcmp(nameBuf, "LocalPlayer") == 0)
+                {
+                    g_ClassLocalPlayer = cls;
+                    return true;
+                }
+                if (strcmp(nameBuf, "Object") == 0) return false;
+            }
+
+            cls = *reinterpret_cast<const void *const *>(
+                reinterpret_cast<const uint8_t *>(cls) + kOff_UStruct_SuperStruct);
+        }
+        return false;
+    }
+
+    static void *FindLocalPlayerControllerSEH()
+    {
+        __try
+        {
+            if (g_CachedLocalPlayer &&
+                IsUObjectAlive(g_CachedLocalPlayer, g_CachedLocalPlayerIdx, g_CachedLocalPlayerSerial))
+            {
+                void *vp = nullptr;
+                void *pc = nullptr;
+                if (SafeReadPtr(g_CachedLocalPlayer, kOff_LocalPlayer_ViewportClient, &vp) && vp &&
+                    SafeReadPtr(g_CachedLocalPlayer, kOff_LocalPlayer_PlayerController, &pc) && IsLiveUObjectPtr(pc))
+                {
+                    return pc;
+                }
+            }
+
+            const double nowSec = NowSec();
+            if ((nowSec - g_LastLocalPlayerScanSec) < 1.0) return nullptr;
+            g_LastLocalPlayerScanSec = nowSec;
+
+            if (!g_GUObjectChunksPtr || !g_GUObjectNumElementsPtr) return nullptr;
+            const int32_t numElems = *g_GUObjectNumElementsPtr;
+            FUObjectItem **chunks = *g_GUObjectChunksPtr;
+            if (!chunks || numElems <= 0 || numElems > 8000000) return nullptr;
+
+            for (int32_t idx = 0; idx < numElems; ++idx)
+            {
+                FUObjectItem *chunk = chunks[idx >> 16];
+                if (!chunk) continue;
+                const FUObjectItem &item = chunk[idx & 0xFFFF];
+                void *obj = item.Object;
+                if (!obj || (item.Flags & kUObjFlag_UnreachableOrPendingKill) != 0) continue;
+
+                const void *cls = *reinterpret_cast<const void *const *>(
+                    reinterpret_cast<const uint8_t *>(obj) + kOff_UObj_ClassPrivate);
+                if (!cls || !IsLocalPlayerClass(cls)) continue;
+
+                void *vp = nullptr;
+                void *pc = nullptr;
+                if (!SafeReadPtr(obj, kOff_LocalPlayer_ViewportClient, &vp) || !vp) continue;
+                if (!SafeReadPtr(obj, kOff_LocalPlayer_PlayerController, &pc) || !IsLiveUObjectPtr(pc)) continue;
+
+                g_CachedLocalPlayer = obj;
+                g_CachedLocalPlayerIdx = idx;
+                g_CachedLocalPlayerSerial = item.SerialNumber;
+                return pc;
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+        return nullptr;
+    }
+
     bool GetLocalPlayerPos(float *outX, float *outY, float *outZ)
     {
         if (!g_HasPlayerPos)
@@ -3280,7 +3493,181 @@ namespace NetBudget
         return true;
     }
 
+    bool GetLocalPlayerState(float *outX, float *outY, float *outZ, bool *outInAircraft)
+    {
+        if (outInAircraft) *outInAircraft = false;
+        if (g_ShuttingDown.load(std::memory_order_acquire)) return false;
+
+        const double nowSec = NowSec();
+        if ((nowSec - g_LastNetDriverTickSec) <= 0.35)
+        {
+            if (!g_HasPlayerPos) return false;
+            if (outX) *outX = g_PlayerX;
+            if (outY) *outY = g_PlayerY;
+            if (outZ) *outZ = g_PlayerZ;
+            if (outInAircraft) *outInAircraft = g_LocalInAircraft;
+            return true;
+        }
+
+        // Offline / Sandbox fallback when UNetDriver is not ticking
+        void *pc = FindLocalPlayerControllerSEH();
+        if (!pc) return false;
+
+        float px = 0.0f, py = 0.0f, pz = 0.0f;
+        bool inAircraft = false;
+        if (!SafeQueryPlayerFromController(pc, &px, &py, &pz, nullptr, &inAircraft))
+        {
+            return false;
+        }
+
+        if (outX) *outX = px;
+        if (outY) *outY = py;
+        if (outZ) *outZ = pz;
+        if (outInAircraft) *outInAircraft = inAircraft;
+        return true;
+    }
+
     bool IsActive()
     {
         return g_HooksInstalled && !g_ShuttingDown.load(std::memory_order_acquire);
     }
+
+    struct LandscapeTilePos
+    {
+        float X;
+        float Y;
+        float Z;
+    };
+
+    static constexpr int32_t kMaxLandscapeTiles = 1024;
+    static LandscapeTilePos g_LandscapeTiles[kMaxLandscapeTiles] = {};
+    static int32_t g_LandscapeTileCount = 0;
+    static double g_LastLandscapeScanSec = -100.0;
+    static int32_t g_LastLandscapeObjSlots = 0;
+    static const void *g_ClassLandscapeComponent = nullptr;
+
+    static void RefreshLandscapeTileCacheSEH()
+    {
+        __try
+        {
+            if (!g_GUObjectChunksPtr || !g_GUObjectNumElementsPtr) return;
+            const int32_t numElems = *g_GUObjectNumElementsPtr;
+            FUObjectItem **chunks = *g_GUObjectChunksPtr;
+            if (!chunks || numElems <= 0 || numElems > 8000000) return;
+
+            g_LastLandscapeObjSlots = numElems;
+
+            int32_t count = 0;
+            for (int32_t idx = 0; idx < numElems; ++idx)
+            {
+                FUObjectItem *chunk = chunks[idx >> 16];
+                if (!chunk) continue;
+                const FUObjectItem &item = chunk[idx & 0xFFFF];
+                void *obj = item.Object;
+                if (!obj || (item.Flags & kUObjFlag_UnreachableOrPendingKill) != 0) continue;
+
+                const void *cls = *reinterpret_cast<const void *const *>(
+                    reinterpret_cast<const uint8_t *>(obj) + kOff_UObj_ClassPrivate);
+                if (!cls) continue;
+
+                if (g_ClassLandscapeComponent)
+                {
+                    if (cls != g_ClassLandscapeComponent) continue;
+                }
+                else
+                {
+                    const uint32_t compIdx = *reinterpret_cast<const uint32_t *>(
+                        reinterpret_cast<const uint8_t *>(cls) + kOff_UObj_NamePrivate);
+                    char nameBuf[40];
+                    if (!SafeReadFNameAscii(compIdx, nameBuf, sizeof(nameBuf))) continue;
+                    if (strcmp(nameBuf, "LandscapeComponent") != 0) continue;
+                    g_ClassLandscapeComponent = cls;
+                }
+
+                const uint8_t *comp = reinterpret_cast<const uint8_t *>(obj);
+                const float sphereRad = *reinterpret_cast<const float *>(comp + kOff_SceneComp_BoundsRadius);
+                if (!(sphereRad > 100.0f && sphereRad < 5.0e6f)) continue;
+
+                const float *orig = reinterpret_cast<const float *>(comp + kOff_SceneComp_BoundsOrigin);
+                const float ox = orig[0], oy = orig[1], oz = orig[2];
+                if (!(fabsf(ox) < 1.0e7f && fabsf(oy) < 1.0e7f && fabsf(oz) < 1.0e6f)) continue;
+                if (ox == 0.0f && oy == 0.0f && oz == 0.0f) continue;
+
+                if (count < kMaxLandscapeTiles)
+                {
+                    g_LandscapeTiles[count].X = ox;
+                    g_LandscapeTiles[count].Y = oy;
+                    g_LandscapeTiles[count].Z = oz;
+                    ++count;
+                }
+            }
+
+            g_LandscapeTileCount = count;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+    }
+
+    bool EstimateTerrainGroundZ(float camX, float camY, float *outGroundZ)
+    {
+        if (!outGroundZ) return false;
+        if (!g_GUObjectChunksPtr || !g_GUObjectNumElementsPtr) return false;
+
+        const double nowSec = NowSec();
+        int32_t curSlots = 0;
+        SafeReadI32(g_GUObjectNumElementsPtr, 0, &curSlots);
+
+        const int32_t slotDiff = curSlots - g_LastLandscapeObjSlots;
+        const bool needScan =
+            (g_LandscapeTileCount == 0 && (nowSec - g_LastLandscapeScanSec) >= 2.0) ||
+            ((nowSec - g_LastLandscapeScanSec) >= 5.0 && (slotDiff > 512 || slotDiff < -512)) ||
+            ((nowSec - g_LastLandscapeScanSec) >= 15.0);
+
+        if (needScan)
+        {
+            g_LastLandscapeScanSec = nowSec;
+            RefreshLandscapeTileCacheSEH();
+        }
+
+        if (g_LandscapeTileCount <= 0) return false;
+
+        float bestDistSq = 1.0e30f;
+        int32_t bestIdx = -1;
+        for (int32_t i = 0; i < g_LandscapeTileCount; ++i)
+        {
+            const float dx = g_LandscapeTiles[i].X - camX;
+            const float dy = g_LandscapeTiles[i].Y - camY;
+            const float dsq = dx * dx + dy * dy;
+            if (dsq < bestDistSq)
+            {
+                bestDistSq = dsq;
+                bestIdx = i;
+            }
+        }
+
+        if (bestIdx < 0 || bestDistSq > (60000.0f * 60000.0f))
+        {
+            return false;
+        }
+
+        const float blendThreshSq = bestDistSq * 2.25f + (2500.0f * 2500.0f);
+        float wSum = 0.0f;
+        float zSum = 0.0f;
+        for (int32_t i = 0; i < g_LandscapeTileCount; ++i)
+        {
+            const float dx = g_LandscapeTiles[i].X - camX;
+            const float dy = g_LandscapeTiles[i].Y - camY;
+            const float dsq = dx * dx + dy * dy;
+            if (dsq <= blendThreshSq)
+            {
+                const float w = 1.0f / (dsq + (500.0f * 500.0f));
+                wSum += w;
+                zSum += w * g_LandscapeTiles[i].Z;
+            }
+        }
+
+        *outGroundZ = (wSum > 0.0f) ? (zSum / wSum) : g_LandscapeTiles[bestIdx].Z;
+        return true;
+    }
+} // namespace NetBudget

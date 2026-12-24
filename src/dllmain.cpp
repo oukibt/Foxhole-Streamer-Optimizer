@@ -1,11 +1,11 @@
 #include <Windows.h>
 #include <dxgi.h>
-#include <stdint.h>
 #include <math.h>
-#include <atomic>
+#include <stdint.h>
 
 #include "hook.h"
 #include "net_budget.h"
+#include "render_opt.h"
 
 static constexpr float kAnchorRetentionSec = 10.0f;
 static constexpr float kAnchorBoost = 0.85f;
@@ -155,7 +155,7 @@ static HardwareProfile DetectHardwareProfile()
     return hw;
 }
 
-static constexpr uint32_t kECVF_SetByConsole = 0x0A000000u;
+static constexpr uint32_t kECVF_SetByConsole = 0x08000000u;
 static constexpr uint64_t kNullWeakObjectPtr = 0x00000000FFFFFFFFULL;
 
 using FnSetupConsoleSingleton = void(__fastcall *)();
@@ -400,6 +400,7 @@ static void __fastcall Hook_AddViewInformation(
         NetBudget::SetGameThreadId(GetCurrentThreadId());
         NetBudget::NotifyCameraAndFrame(viewOrigin->X, viewOrigin->Y, viewOrigin->Z, g_SmoothedCamSpeed2DMps, dtSec * 1000.0f);
         ApplyEngineCVarsOnceOnGameThread();
+        RenderOpt::UpdateOnGameThread(viewOrigin->X, viewOrigin->Y, viewOrigin->Z, dtSec);
 
         float px = 0.0f, py = 0.0f, pz = 0.0f;
         if (NetBudget::GetLocalPlayerPos(&px, &py, &pz))
@@ -476,6 +477,7 @@ static DWORD WINAPI ModInitThread(LPVOID)
     g_ConsoleManagerSingletonPtr = reinterpret_cast<void **>(addrSetupSingleton + 12 + static_cast<intptr_t>(singletonDisp));
     Engine_SetupConsoleSingleton = reinterpret_cast<FnSetupConsoleSingleton>(addrSetupSingleton);
 
+    RenderOpt::Init(exe, &FindEngineCVar);
     NetBudget::InstallHooks(exe, g_HwProfile.MaxRetainedActors);
 
     if (addrGetGCInterval)
@@ -504,6 +506,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
     }
     else if (reason == DLL_PROCESS_DETACH && reserved == nullptr)
     {
+        RenderOpt::Shutdown();
         NetBudget::Shutdown();
         HookEngine::RemoveAllHooks();
     }
