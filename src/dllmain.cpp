@@ -9,8 +9,11 @@
 
 static constexpr float kAnchorRetentionSec = 10.0f;
 static constexpr float kAnchorBoost = 0.85f;
-static constexpr float kGCDeferSpeedMps = 18.0f;
-static constexpr float kMaxGCDeferSec = 10.0f;
+static constexpr float kGCDeferSpeedMps = 7.0f;
+static constexpr float kGCDeferExitSpeedMps = 4.5f;
+static constexpr float kMaxGCDeferSec = 3.5f;
+static constexpr float kGCDeferBonusSec = 3.5f;
+static constexpr float kGCDeferCooldownSec = 8.0f;
 
 struct HardwareProfile
 {
@@ -105,18 +108,18 @@ static HardwareProfile DetectHardwareProfile()
         {
             hw.StreamingPoolSizeMB = 4096;
             hw.MaxTempMemoryMB = 384;
-            hw.MaxRetainedActors = 1024;
+            hw.MaxRetainedActors = 1400;
         }
         else if (vramMB >= 7200ULL)
         {
-            hw.StreamingPoolSizeMB = 4096;
-            hw.MaxTempMemoryMB = 320;
-            hw.MaxRetainedActors = 1024;
+            hw.StreamingPoolSizeMB = 2400;
+            hw.MaxTempMemoryMB = 256;
+            hw.MaxRetainedActors = 960;
         }
         else if (vramMB >= 5200ULL)
         {
-            hw.StreamingPoolSizeMB = 2560;
-            hw.MaxTempMemoryMB = 256;
+            hw.StreamingPoolSizeMB = 1920;
+            hw.MaxTempMemoryMB = 192;
             hw.MaxRetainedActors = 768;
         }
         else if (vramMB >= 3500ULL)
@@ -307,6 +310,7 @@ static double g_LastHomeAnchorTimeSec = -100.0;
 static double g_TotalTimeSec = 0.0;
 static float g_SmoothedCamSpeed2DMps = 0.0f;
 static double g_FastMoveStartSec = -100.0;
+static double g_GCDeferCooldownUntilSec = -100.0;
 static bool g_WasFastMoving = false;
 
 static inline float Dist2D(const FVector3f &a, const FVector3f &b)
@@ -384,9 +388,10 @@ static void __fastcall Hook_AddViewInformation(
         g_PrevViewOrigin = *viewOrigin;
         g_HasPrevView = true;
 
-        if (g_SmoothedCamSpeed2DMps >= kGCDeferSpeedMps)
+        if (!g_WasFastMoving)
         {
-            if (!g_WasFastMoving)
+            if (g_SmoothedCamSpeed2DMps >= kGCDeferSpeedMps &&
+                g_TotalTimeSec >= g_GCDeferCooldownUntilSec)
             {
                 g_FastMoveStartSec = g_TotalTimeSec;
                 g_WasFastMoving = true;
@@ -394,7 +399,15 @@ static void __fastcall Hook_AddViewInformation(
         }
         else
         {
-            g_WasFastMoving = false;
+            if (g_SmoothedCamSpeed2DMps < kGCDeferExitSpeedMps)
+            {
+                g_WasFastMoving = false;
+            }
+            else if ((g_TotalTimeSec - g_FastMoveStartSec) >= static_cast<double>(kMaxGCDeferSec))
+            {
+                g_WasFastMoving = false;
+                g_GCDeferCooldownUntilSec = g_TotalTimeSec + static_cast<double>(kGCDeferCooldownSec);
+            }
         }
 
         NetBudget::SetGameThreadId(GetCurrentThreadId());
@@ -434,7 +447,7 @@ static float __fastcall Hook_GetTimeBetweenGCPasses(void *thisEngine)
 {
     const float baseInterval = Orig_GetTimeBetweenGCPasses(thisEngine);
 
-    if (!g_WasFastMoving || g_SmoothedCamSpeed2DMps < kGCDeferSpeedMps)
+    if (!g_WasFastMoving || g_SmoothedCamSpeed2DMps < kGCDeferExitSpeedMps)
     {
         return baseInterval;
     }
@@ -442,7 +455,7 @@ static float __fastcall Hook_GetTimeBetweenGCPasses(void *thisEngine)
     const double continuousMoveSec = g_TotalTimeSec - g_FastMoveStartSec;
     if (continuousMoveSec >= 0.0 && continuousMoveSec < static_cast<double>(kMaxGCDeferSec))
     {
-        return baseInterval + kMaxGCDeferSec;
+        return baseInterval + kGCDeferBonusSec;
     }
 
     return baseInterval;

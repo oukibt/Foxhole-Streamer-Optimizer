@@ -35,12 +35,16 @@ namespace NetBudget
     static constexpr float kCharPinRadiusM = 50.0f;
 
     static constexpr float kSpawnBudgetMaxMs = 15.0f;
-    static constexpr float kSpawnBudgetMinMs = 5.0f;
+    static constexpr float kSpawnBudgetMinMs = 2.2f;
     static constexpr float kModRebuildBudgetMaxMs = 15.0f;
-    static constexpr float kModRebuildBudgetMinMs = 5.0f;
+    static constexpr float kModRebuildBudgetMinMs = 2.0f;
     static constexpr float kCleanupBudgetIdleMs = 4.5f;
-    static constexpr float kCleanupBudgetMovingMs = 1.0f;
-    static constexpr float kSpeedScaleRefMps = 32.0f;
+    static constexpr float kCleanupBudgetMovingMs = 0.65f;
+    static constexpr float kDistUnloadBudgetMovingMs = 1.0f;
+    static constexpr float kCollisionToggleBudgetIdleMs = 2.2f;
+    static constexpr float kCollisionToggleBudgetMovingMs = 0.75f;
+    static constexpr float kVehicleMovingMinSpeedMps = 0.75f;
+    static constexpr float kSpeedScaleRefMps = 10.0f;
     static constexpr float kHeightBudgetRefM = 40.0f;
 
     static constexpr float kRetainUnpinHysteresisM = 15.0f;
@@ -61,6 +65,7 @@ namespace NetBudget
     static constexpr int32_t kMaxPreWakePerFrame = 36;
     static constexpr float kSleepHideHysteresisM = 5.0f;
     static int32_t g_MaxNearPinnedActors = 512;
+    static int32_t g_MaxFarRetainedActors = kFarBufferMaxObjects;
 
     static LARGE_INTEGER g_QpcFreq = {};
     static double g_MsPerTick = 0.0;
@@ -438,6 +443,7 @@ namespace NetBudget
     static double g_PrevPlayerTimeSec = 0.0;
     static float g_PlayerSpeed2DMps = 0.0f;
     static void *g_LocalActiveVehicle = nullptr;
+    static bool g_LocalInVehicle = false;
     static bool g_LocalInAircraft = false;
     static double g_LastNetDriverTickSec = -100.0;
 
@@ -487,9 +493,20 @@ namespace NetBudget
         return dx * dx + dy * dy;
     }
 
+    static inline float GetEffectiveMoveSpeed2DMps()
+    {
+        return (g_PlayerSpeed2DMps > g_CamSpeed2DMps) ? g_PlayerSpeed2DMps : g_CamSpeed2DMps;
+    }
+
+    static inline bool IsRidingMovingVehicle()
+    {
+        return g_LocalInVehicle &&
+               (g_CamSpeed2DMps >= kVehicleMovingMinSpeedMps || g_PlayerSpeed2DMps >= kVehicleMovingMinSpeedMps);
+    }
+
     static inline float ComputeContinuousPressure()
     {
-        const float speedRatio = g_CamSpeed2DMps / kSpeedScaleRefMps;
+        const float speedRatio = GetEffectiveMoveSpeed2DMps() / kSpeedScaleRefMps;
 
         float excessHeightM = 0.0f;
         if (g_HasCameraPos && g_HasPlayerPos)
@@ -506,6 +523,13 @@ namespace NetBudget
         if (p < 0.0f) p = 0.0f;
         else if (p > 1.0f) p = 1.0f;
         return p;
+    }
+
+    static inline double GetCollisionToggleBudgetMs()
+    {
+        const float p = ComputeContinuousPressure();
+        const double b = static_cast<double>(kCollisionToggleBudgetIdleMs + (kCollisionToggleBudgetMovingMs - kCollisionToggleBudgetIdleMs) * p);
+        return (b < 0.25) ? 0.25 : b;
     }
 
     static double GetActorSpawnBudgetMs()
@@ -525,6 +549,7 @@ namespace NetBudget
     static inline bool IsWithinInstantRadius(float x, float y)
     {
         if (!g_HasCameraPos || !g_HasPlayerPos) return false;
+        if (IsRidingMovingVehicle()) return false;
         if (kInstantMaxSpeedMps > 0.0f && g_CamSpeed2DMps > kInstantMaxSpeedMps) return false;
 
         constexpr float camRadCm = kInstantCamRadiusM * 100.0f;
@@ -1097,15 +1122,24 @@ namespace NetBudget
         }
     }
 
-    static bool IsPawnInAircraft(void *pawn, void **outAircraftActor)
+    static inline bool IsAnyVehicleKind(ActorKind kind)
     {
-        if (outAircraftActor) *outAircraftActor = nullptr;
+        return (kind == ActorKind::GroundVehicle || kind == ActorKind::AirVehicle);
+    }
+
+    static bool FindPawnVehicle(void *pawn, void **outVehicleActor, bool *outInAircraft, bool *outUseVehiclePos)
+    {
+        if (outVehicleActor) *outVehicleActor = nullptr;
+        if (outInAircraft) *outInAircraft = false;
+        if (outUseVehiclePos) *outUseVehiclePos = false;
         if (!pawn || !IsLiveUObjectPtr(pawn)) return false;
 
         const ActorKind pk = ClassifyObjectOrArchetype(pawn);
-        if (pk == ActorKind::AirVehicle)
+        if (IsAnyVehicleKind(pk))
         {
-            if (outAircraftActor) *outAircraftActor = pawn;
+            if (outVehicleActor) *outVehicleActor = pawn;
+            if (outInAircraft) *outInAircraft = (pk == ActorKind::AirVehicle);
+            if (outUseVehiclePos) *outUseVehiclePos = true;
             return true;
         }
 
@@ -1114,9 +1148,12 @@ namespace NetBudget
             void *veh = nullptr;
             if (SafeReadPtr(pawn, kOff_SimChar_CurrentVehicle, &veh) && IsLiveUObjectPtr(veh))
             {
-                if (ClassifyObjectOrArchetype(veh) == ActorKind::AirVehicle)
+                const ActorKind vk = ClassifyObjectOrArchetype(veh);
+                if (IsAnyVehicleKind(vk))
                 {
-                    if (outAircraftActor) *outAircraftActor = veh;
+                    if (outVehicleActor) *outVehicleActor = veh;
+                    if (outInAircraft) *outInAircraft = (vk == ActorKind::AirVehicle);
+                    if (outUseVehiclePos) *outUseVehiclePos = true;
                     return true;
                 }
             }
@@ -1127,9 +1164,12 @@ namespace NetBudget
                 void *owner = nullptr;
                 if (SafeReadPtr(mountComp, kOff_UObj_OuterPrivate, &owner) && IsLiveUObjectPtr(owner))
                 {
-                    if (ClassifyObjectOrArchetype(owner) == ActorKind::AirVehicle)
+                    const ActorKind ok = ClassifyObjectOrArchetype(owner);
+                    if (IsAnyVehicleKind(ok))
                     {
-                        if (outAircraftActor) *outAircraftActor = owner;
+                        if (outVehicleActor) *outVehicleActor = owner;
+                        if (outInAircraft) *outInAircraft = (ok == ActorKind::AirVehicle);
+                        if (outUseVehiclePos) *outUseVehiclePos = true;
                         return true;
                     }
                 }
@@ -1141,9 +1181,12 @@ namespace NetBudget
                 void *owner = nullptr;
                 if (SafeReadPtr(moveBase, kOff_UObj_OuterPrivate, &owner) && IsLiveUObjectPtr(owner))
                 {
-                    if (ClassifyObjectOrArchetype(owner) == ActorKind::AirVehicle)
+                    const ActorKind ok = ClassifyObjectOrArchetype(owner);
+                    if (IsAnyVehicleKind(ok))
                     {
-                        if (outAircraftActor) *outAircraftActor = owner;
+                        if (outVehicleActor) *outVehicleActor = owner;
+                        if (outInAircraft) *outInAircraft = (ok == ActorKind::AirVehicle);
+                        if (outUseVehiclePos) *outUseVehiclePos = (ok == ActorKind::AirVehicle);
                         return true;
                     }
                 }
@@ -1159,11 +1202,14 @@ namespace NetBudget
                 if (!SafeReadPtr(comp, kOff_SceneComp_AttachParent, &parent) || !IsLiveUObjectPtr(parent)) break;
 
                 void *owner = nullptr;
-                if (SafeReadPtr(parent, kOff_UObj_OuterPrivate, &owner) && IsLiveUObjectPtr(owner))
+                if (SafeReadPtr(parent, kOff_UObj_OuterPrivate, &owner) && IsLiveUObjectPtr(owner) && owner != pawn)
                 {
-                    if (owner != pawn && ClassifyObjectOrArchetype(owner) == ActorKind::AirVehicle)
+                    const ActorKind ok = ClassifyObjectOrArchetype(owner);
+                    if (IsAnyVehicleKind(ok))
                     {
-                        if (outAircraftActor) *outAircraftActor = owner;
+                        if (outVehicleActor) *outVehicleActor = owner;
+                        if (outInAircraft) *outInAircraft = (ok == ActorKind::AirVehicle);
+                        if (outUseVehiclePos) *outUseVehiclePos = (ok == ActorKind::AirVehicle);
                         return true;
                     }
                 }
@@ -1208,30 +1254,30 @@ namespace NetBudget
             return false;
         }
 
-        void *airActor = nullptr;
-        if (IsPawnInAircraft(pawn, &airActor))
+        void *vehActor = nullptr;
+        bool inAircraft = false;
+        bool useVehPos = false;
+        if (FindPawnVehicle(pawn, &vehActor, &inAircraft, &useVehPos))
         {
-            if (outInAircraft) *outInAircraft = true;
-            if (outActiveVehicle) *outActiveVehicle = airActor;
-            if (airActor && SafeReadActorWorldPos(airActor, outPx, outPy, outPz)) return true;
-            return SafeReadActorWorldPos(pawn, outPx, outPy, outPz);
+            if (outInAircraft) *outInAircraft = inAircraft;
+            if (outActiveVehicle) *outActiveVehicle = vehActor;
+            if (useVehPos && vehActor && SafeReadActorWorldPos(vehActor, outPx, outPy, outPz))
+            {
+                return true;
+            }
+            if (SafeReadActorWorldPos(pawn, outPx, outPy, outPz))
+            {
+                return true;
+            }
+            if (vehActor && SafeReadActorWorldPos(vehActor, outPx, outPy, outPz))
+            {
+                return true;
+            }
         }
 
         const ActorKind pk = ClassifyObjectOrArchetype(pawn);
-        if (pk == ActorKind::GroundVehicle)
-        {
-            if (outActiveVehicle) *outActiveVehicle = pawn;
-            return SafeReadActorWorldPos(pawn, outPx, outPy, outPz);
-        }
         if (pk == ActorKind::SimCharacter)
         {
-            void *veh = nullptr;
-            if (SafeReadPtr(pawn, kOff_SimChar_CurrentVehicle, &veh) && IsLiveUObjectPtr(veh))
-            {
-                if (outActiveVehicle) *outActiveVehicle = veh;
-                if (SafeReadActorWorldPos(veh, outPx, outPy, outPz)) return true;
-            }
-
             void *occStruct = nullptr;
             if (SafeReadPtr(pawn, kOff_SimChar_OccupiedStructure, &occStruct) && IsLiveUObjectPtr(occStruct))
             {
@@ -1318,6 +1364,7 @@ namespace NetBudget
                 g_PlayerY = py;
                 g_PlayerZ = pz;
                 g_LocalActiveVehicle = activeVeh;
+                g_LocalInVehicle = (activeVeh != nullptr);
                 g_LocalInAircraft = inAircraft;
                 g_HasPlayerPos = true;
                 gotPlayer = true;
@@ -1330,6 +1377,7 @@ namespace NetBudget
             g_HasPrevPlayerPos = false;
             g_PlayerSpeed2DMps = 0.0f;
             g_LocalActiveVehicle = nullptr;
+            g_LocalInVehicle = false;
             g_LocalInAircraft = false;
         }
 
@@ -1859,6 +1907,7 @@ namespace NetBudget
 
     static void WakeFarEntry(FarRetainedEntry &e)
     {
+        const double t0 = NowMs();
         if (e.HiddenDisabled)
         {
             SafeSetActorHidden(e.Actor, false);
@@ -1876,6 +1925,13 @@ namespace NetBudget
             e.SavedTickCompCount = 0;
         }
         e.TicksProcessed = false;
+
+        const double wakeElapsedMs = NowMs() - t0;
+        g_FrameCollisionToggleMs += wakeElapsedMs;
+        if (IsRidingMovingVehicle() && wakeElapsedMs >= 0.05)
+        {
+            g_FrameNetSpawnMs += wakeElapsedMs;
+        }
     }
 
     static void WakeNearEntryTicks(NearPinnedEntry &ne)
@@ -1989,11 +2045,15 @@ namespace NetBudget
         bool hadVisible,
         double nowSec)
     {
-        constexpr int32_t maxFar = (kFarBufferMaxObjects > kFarBufferStorageCap) ? kFarBufferStorageCap : kFarBufferMaxObjects;
-        if constexpr (maxFar <= 0 || kFarBufferHoldSec <= 0.0f)
+        const int32_t maxFar = (g_MaxFarRetainedActors > kFarBufferStorageCap) ? kFarBufferStorageCap : g_MaxFarRetainedActors;
+        if (maxFar <= 0 || kFarBufferHoldSec <= 0.0f)
         {
             return false;
         }
+
+        const float pressure = ComputeContinuousPressure();
+        double syncEvictBudgetMs = static_cast<double>(kCleanupBudgetIdleMs + (kCleanupBudgetMovingMs - kCleanupBudgetIdleMs) * pressure);
+        if (syncEvictBudgetMs < 0.25) syncEvictBudgetMs = 0.25;
 
         if constexpr (kFarBufferMaxDistanceM > 0.0f)
         {
@@ -2002,7 +2062,8 @@ namespace NetBudget
                 constexpr float maxDistCm = kFarBufferMaxDistanceM * 100.0f;
                 if (Dist2DSq(ax, ay, g_CamX, g_CamY) > maxDistCm * maxDistCm)
                 {
-                    if (g_FrameCleanupDestroyMs < 12.0)
+                    const double distRejectBudgetMs = static_cast<double>(kCleanupBudgetIdleMs + (kDistUnloadBudgetMovingMs - kCleanupBudgetIdleMs) * pressure);
+                    if (g_FrameCleanupDestroyMs < distRejectBudgetMs)
                     {
                         return false;
                     }
@@ -2025,10 +2086,6 @@ namespace NetBudget
         const bool isExistingSlot = (slot >= 0);
         if (!isExistingSlot)
         {
-            const float pressure = ComputeContinuousPressure();
-            double syncEvictBudgetMs = static_cast<double>(kCleanupBudgetIdleMs + (kCleanupBudgetMovingMs - kCleanupBudgetIdleMs) * pressure);
-            if (syncEvictBudgetMs < 0.35) syncEvictBudgetMs = 0.35;
-
             while (g_FarCount >= maxFar)
             {
                 if (g_FarCount < kFarBufferStorageCap && g_FrameCleanupDestroyMs >= syncEvictBudgetMs)
@@ -2080,7 +2137,8 @@ namespace NetBudget
         e.RetainStartSec = nowSec;
         e.UnverifiedSinceSec = -1.0;
 
-        if (e.HadCollision && !e.CollisionDisabled && g_FrameCollisionToggleMs < 2.0)
+        const double collToggleBudgetMs = GetCollisionToggleBudgetMs();
+        if (e.HadCollision && !e.CollisionDisabled && g_FrameCollisionToggleMs < collToggleBudgetMs * 0.85)
         {
             const double tc0 = NowMs();
             e.CollisionDisabled = SafeSetActorCollision(actor, false);
@@ -2089,7 +2147,7 @@ namespace NetBudget
 
         if constexpr (kFarBufferSleepMode)
         {
-            if (!e.TicksProcessed && g_FrameCollisionToggleMs < 2.5)
+            if (!e.TicksProcessed && g_FrameCollisionToggleMs < collToggleBudgetMs)
             {
                 const double tt0 = NowMs();
                 SafeSleepActorAndComponentTicks(actor, &e.ActorTickDisabled, e.SavedTickCompIdx, &e.SavedTickCompCount);
@@ -2125,7 +2183,7 @@ namespace NetBudget
 
         const double nowSec = NowSec();
         const float pressure = ComputeContinuousPressure();
-        constexpr int32_t maxFar = (kFarBufferMaxObjects > kFarBufferStorageCap) ? kFarBufferStorageCap : kFarBufferMaxObjects;
+        const int32_t maxFar = (g_MaxFarRetainedActors > kFarBufferStorageCap) ? kFarBufferStorageCap : g_MaxFarRetainedActors;
 
         for (int32_t i = g_FarCount - 1; i >= 0; --i)
         {
@@ -2152,7 +2210,10 @@ namespace NetBudget
             {
                 constexpr float maxFarDistCm = kFarBufferMaxDistanceM * 100.0f;
                 constexpr float maxFarDistSq = maxFarDistCm * maxFarDistCm;
+                double distUnloadBudgetMs = static_cast<double>(kCleanupBudgetIdleMs + (kDistUnloadBudgetMovingMs - kCleanupBudgetIdleMs) * pressure);
+                if (distUnloadBudgetMs < 0.35) distUnloadBudgetMs = 0.35;
                 const double distUnloadStartMs = NowMs();
+                int distDestroyed = 0;
 
                 int32_t i = 0;
                 while (i < g_FarCount)
@@ -2161,7 +2222,8 @@ namespace NetBudget
                     if (Dist2DSq(e.PosX, e.PosY, g_CamX, g_CamY) > maxFarDistSq)
                     {
                         DestroyAndRemoveFarAt(i);
-                        if ((g_FrameCleanupDestroyMs + (NowMs() - distUnloadStartMs)) >= 12.0)
+                        ++distDestroyed;
+                        if (distDestroyed >= 1 && (g_FrameCleanupDestroyMs + (NowMs() - distUnloadStartMs)) >= distUnloadBudgetMs)
                         {
                             break;
                         }
@@ -2174,11 +2236,12 @@ namespace NetBudget
             }
         }
 
+        const double collToggleBudgetMs = GetCollisionToggleBudgetMs();
         for (int32_t i = 0; i < g_FarCount; ++i)
         {
             FarRetainedEntry &e = g_FarEntries[i];
 
-            if (e.HadCollision && !e.CollisionDisabled && g_FrameCollisionToggleMs < 1.5)
+            if (e.HadCollision && !e.CollisionDisabled && g_FrameCollisionToggleMs < collToggleBudgetMs * 0.70)
             {
                 const double tc0 = NowMs();
                 e.CollisionDisabled = SafeSetActorCollision(e.Actor, false);
@@ -2187,7 +2250,7 @@ namespace NetBudget
 
             if constexpr (kFarBufferSleepMode)
             {
-                if (!e.TicksProcessed && g_FrameCollisionToggleMs < 2.0)
+                if (!e.TicksProcessed && g_FrameCollisionToggleMs < collToggleBudgetMs * 0.90)
                 {
                     const double tt0 = NowMs();
                     SafeSleepActorAndComponentTicks(e.Actor, &e.ActorTickDisabled, e.SavedTickCompIdx, &e.SavedTickCompCount);
@@ -2229,7 +2292,7 @@ namespace NetBudget
             for (int32_t ni = 0; ni < g_NearCount; ++ni)
             {
                 NearPinnedEntry &ne = g_NearEntries[ni];
-                if (!ne.TicksProcessed && g_FrameCollisionToggleMs < 2.2)
+                if (!ne.TicksProcessed && g_FrameCollisionToggleMs < collToggleBudgetMs)
                 {
                     const double tt0 = NowMs();
                     SafeSleepActorAndComponentTicks(ne.Actor, &ne.ActorTickDisabled, ne.SavedTickCompIdx, &ne.SavedTickCompCount);
@@ -2240,7 +2303,7 @@ namespace NetBudget
         }
 
         double maxCleanupMs = static_cast<double>(kCleanupBudgetIdleMs + (kCleanupBudgetMovingMs - kCleanupBudgetIdleMs) * pressure);
-        if (g_FarCount > maxFar && g_CamSpeed2DMps < 15.0f && maxCleanupMs < static_cast<double>(kCleanupBudgetIdleMs))
+        if (g_FarCount > maxFar && GetEffectiveMoveSpeed2DMps() < 2.0f && maxCleanupMs < static_cast<double>(kCleanupBudgetIdleMs))
         {
             maxCleanupMs = static_cast<double>(kCleanupBudgetIdleMs);
         }
@@ -2501,8 +2564,9 @@ namespace NetBudget
             {
                 const ActorKind kind = LookupArchetypeKind(g_LatchDriver ? g_LatchDriver : netDriver, archGuid);
                 const bool isCombatUnit = IsImmediateCombatOrGameplayKind(kind);
+                const bool blockInstant50m = IsRidingMovingVehicle();
 
-                if (isCombatUnit)
+                if (isCombatUnit && !(blockInstant50m && latchMode == 2u))
                 {
                     if (CallOrigShouldQueue(netDriver, actorNetGuid))
                     {
@@ -2512,6 +2576,12 @@ namespace NetBudget
                     g_BypassedDeferInDispatch = true;
                     g_InstantNearBypassed = true;
                     return false;
+                }
+
+                if (isCombatUnit)
+                {
+                    if (hasLoc) CacheQueuedPos(actorNetGuid, sx, sy, true);
+                    return true;
                 }
 
                 const uint8_t ring = hasLoc ? ComputeDistanceRing(sx, sy) : 3u;
@@ -2641,6 +2711,8 @@ namespace NetBudget
             g_ClassSimVehicle = nullptr;
             g_ClassAirVehicle = nullptr;
             g_ClassPlayerImposter = nullptr;
+            g_LocalActiveVehicle = nullptr;
+            g_LocalInVehicle = false;
             g_LocalInAircraft = false;
             g_CachedLocalPlayer = nullptr;
             g_CachedLocalPlayerIdx = -1;
@@ -2831,8 +2903,10 @@ namespace NetBudget
         bool highPriority = false;
         const bool hasQueuedPos = (guid != 0) && LookupQueuedPos(guid, &qx, &qy, &highPriority);
         const uint8_t ring = hasQueuedPos ? ComputeDistanceRing(qx, qy) : 3u;
+        const double budgetMs = GetActorSpawnBudgetMs();
+        const bool blockInstant50m = IsRidingMovingVehicle();
 
-        if (highPriority || (hasQueuedPos && ring == 0u))
+        if (!blockInstant50m && (highPriority || (hasQueuedPos && ring == 0u)))
         {
             EraseQueuedPos(guid);
             const double t0 = NowMs();
@@ -2842,11 +2916,31 @@ namespace NetBudget
             return res;
         }
 
+        if (blockInstant50m && highPriority)
+        {
+            if (g_FrameNetSpawnCount >= 1 && g_FrameNetSpawnMs >= budgetMs)
+            {
+                ++g_FrameQueueDeferredCount;
+                return false;
+            }
+            const double t0 = NowMs();
+            const bool res = Orig_ProcessQueuedBunches(actorChannel);
+            const double elapsedMs = NowMs() - t0;
+            int32_t queuedAfter = queuedBefore;
+            SafeReadI32(actorChannel, kOff_Chan_QueuedNum, &queuedAfter);
+            if (queuedAfter < queuedBefore)
+            {
+                if (queuedAfter == 0 && guid != 0) EraseQueuedPos(guid);
+                g_FrameNetSpawnMs += elapsedMs;
+                ++g_FrameNetSpawnCount;
+            }
+            return res;
+        }
+
         int32_t chIndex = 0;
         SafeReadI32(actorChannel, kOff_Chan_ChIndex, &chIndex);
         const bool isKeepMapChannel = (chIndex < 0);
 
-        const double budgetMs = GetActorSpawnBudgetMs();
         const bool isUrgent = (queuedBefore >= 16);
 
         const uint8_t activeTopRing =
@@ -3046,7 +3140,7 @@ namespace NetBudget
 
             if constexpr (kFarBufferSleepMode)
             {
-                if (!ne.TicksProcessed && g_FrameCollisionToggleMs < 2.2)
+                if (!ne.TicksProcessed && g_FrameCollisionToggleMs < GetCollisionToggleBudgetMs())
                 {
                     const double tt0 = NowMs();
                     SafeSleepActorAndComponentTicks(actor, &ne.ActorTickDisabled, ne.SavedTickCompIdx, &ne.SavedTickCompCount);
@@ -3239,6 +3333,11 @@ namespace NetBudget
         if (nearCap < 256) nearCap = 256;
         if (nearCap > kNearBufferStorageCap) nearCap = kNearBufferStorageCap;
         g_MaxNearPinnedActors = nearCap;
+
+        int32_t farCap = maxRetainedActors;
+        if (farCap < 512) farCap = 512;
+        if (farCap > kFarBufferMaxObjects) farCap = kFarBufferMaxObjects;
+        g_MaxFarRetainedActors = farCap;
 
         NowMs();
 
